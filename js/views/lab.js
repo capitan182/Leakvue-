@@ -45,7 +45,8 @@
   const UNLOCK_AT = ['ATr+BINREQ', 'AT+BINREQACK'];
   const LV2_COMMANDS = {
     V: { label: 'Firmware version (V)', what: 'ask for the firmware version' },
-    L: { label: 'Ask for a level (L)', what: 'ask for one level reading' },
+    // The level comes back after C; L answers 01. The ALD app's sensor screen always sends L then C.
+    L: { label: 'Ask for a level (L, C)', what: 'ask for one level reading (L then C, as the ALD app does)', letters: 'LC' },
     B: { label: 'Start test (B)', what: 'start a test: readings stream about 5 a second' },
     Q: { label: 'Stop test (Q)', what: 'stop the test' },
   };
@@ -972,12 +973,16 @@
           const c = S.conn;
           const k = btn.dataset.letter;
           if (c && c.cmd && c.status === 'connected' && !c.busy && LV2_COMMANDS[k]) {
-            const hex = k.charCodeAt(0).toString(16);
             try {
-              await LV.ble.writeNoReply(c.id, c.cmd.service, c.cmd.uuid, hex);
+              const letters = LV2_COMMANDS[k].letters || k;
+              for (let i = 0; i < letters.length; i++) {
+                if (i) await new Promise((r) => setTimeout(r, 110));
+                const hex = letters.charCodeAt(i).toString(16);
+                await LV.ble.writeNoReply(c.id, c.cmd.service, c.cmd.uuid, hex);
+                log('WRITE', c.cmd.alias + ' "' + letters[i] + '" (' + hex + ') = ' + LV2_COMMANDS[k].what);
+              }
               c.lastCmd = k;
-              log('WRITE', c.cmd.alias + ' "' + k + '" (' + hex + ') = ' + LV2_COMMANDS[k].what);
-              toast('Sent "' + k + '"');
+              toast('Sent "' + letters.split('').join('", "') + '"');
             } catch (err) {
               log('ERROR', 'Send "' + k + '" failed: ' + LV.native.errText(err));
               toast('Could not send: ' + LV.native.errText(err), 'error');

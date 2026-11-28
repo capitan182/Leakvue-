@@ -193,10 +193,11 @@
     function recordTpl(s) {
       if (!R.available()) return '';
       const rec = R.recordingScan();
-      if (rec === s.id) return html`<button type="button" class="btn btn-sm record-btn running" data-act="record" data-id="${s.id}">Stop recording</button>`;
+      if (rec === s.id) return html`<button type="button" class="btn btn-sm record-btn running" data-act="record" data-id="${s.id}">${R.direct() ? 'Stop scan' : 'Stop recording'}</button>`;
       if (rec || !R.connected()) return '';
       const has = s.readings && s.readings.length;
-      return html`<button type="button" class="btn btn-sm record-btn" data-act="record" data-id="${s.id}">${has ? 'Record again' : 'Record from LeakVue'}</button>`;
+      const label = R.direct() ? (has ? 'Scan again' : 'Start scan') : (has ? 'Record again' : 'Record from LeakVue');
+      return html`<button type="button" class="btn btn-sm record-btn${R.direct() ? ' btn-primary' : ''}" data-act="record" data-id="${s.id}">${label}</button>`;
     }
     function deviceTpl() {
       if (!R.available()) return '';
@@ -204,27 +205,32 @@
       if (r.status === 'connected') {
         const scanNo = t.scans.findIndex((x) => x.id === R.recordingScan()) + 1;
         let live;
+        const direct = R.direct();
         if (!R.heard() && !R.quiet()) live = 'Connected. Listening for readings…';
-        else if (R.quiet()) live = html`<span class="tone-warn">Waiting for readings. Press Test in ${appName(r.device.model)}.</span>`;
+        else if (R.quiet()) live = direct
+          ? html`<span class="tone-warn">No readings from the LeakVue. Check it's on and the phone is near it.</span>`
+          : html`<span class="tone-warn">Waiting for readings. Press Test in ${appName(r.device.model)}.</span>`;
         else if (r.outOfZone) live = html`<span class="tone-warn">The float is out of the testing zone. Adjust the fine screw.</span>`;
-        else if (r.slow) live = html`Live, about one reading a second (${appName(r.device.model)} is on its sensor screen). Press Test there for full speed.`;
+        else if (r.slow) live = direct
+          ? 'Live, about one reading a second while you set up. Press Start scan on a scan when it\'s settled.'
+          : html`Live, about one reading a second (${appName(r.device.model)} is on its sensor screen). Press Test there for full speed.`;
         else live = 'Live readings coming in.';
         return html`
           <div class="device-row">
-            <p><span class="dot-live" aria-hidden="true"></span><strong>${r.device.name}</strong> connected <span class="muted">· LeakVue ${r.device.model}</span></p>
+            <p><span class="dot-live" aria-hidden="true"></span><strong>${r.device.name}</strong> connected <span class="muted">· LeakVue ${r.device.model}${r.version ? ' · firmware ' + r.version : ''} · ${direct ? 'this app runs the test' : 'recording alongside its app'}</span></p>
             <button type="button" class="btn btn-quiet btn-sm" data-act="lv-disconnect">Disconnect</button>
           </div>
           <p class="small" data-role="device-live">${live}${R.recordingScan() ? html` <strong>Recording scan ${scanNo || ''}.</strong>` : ''}</p>
           ${settleTpl()}`;
       }
-      if (r.status === 'finding' || r.status === 'connecting') return html`<p class="small muted">Looking for the LeakVue…</p>`;
+      if (r.status === 'finding' || r.status === 'connecting') return html`<p class="small muted">${r.message || 'Looking for the LeakVue…'}</p>`;
       if (r.status === 'choose') {
-        return html`<p class="small">More than one LeakVue is connected. Which one?</p>
-          <div class="device-choices">${r.candidates.map((d) => html`<button type="button" class="btn btn-sm" data-act="lv-choose" data-id="${d.deviceId}" data-name="${d.name || ''}">${d.name || d.deviceId}</button>`)}</div>`;
+        return html`<p class="small">More than one LeakVue found. Which one?</p>
+          <div class="device-choices">${r.candidates.map((d) => html`<button type="button" class="btn btn-sm" data-act="lv-choose" data-id="${d.deviceId}" data-name="${d.name || ''}" data-how="${d.how || 'alongside'}">${d.name || d.deviceId}</button>`)}</div>`;
       }
       return html`
         <div class="device-row">
-          <p class="small muted">Record each scan straight from the LeakVue while its own app runs the test.</p>
+          <p class="small muted">LeakVue 2: close the ALD app and this app runs the scans. LeakVue 1: run the test in its own app and this app records alongside.</p>
           <button type="button" class="btn btn-sm" data-act="lv-connect">Connect LeakVue</button>
         </div>
         ${r.message ? html`<p class="small ${r.status === 'error' || r.status === 'none' ? 'tone-warn' : ''}">${r.message}</p>` : ''}`;
@@ -233,7 +239,7 @@
     function settleTpl() {
       if (!R.heard() || R.quiet() || R.recordingScan() || R.zoneTrouble()) return '';
       const c = K.settleCheck(R.recent());
-      if (c.state === 'settled') return html`<p class="settle settle-ok" data-role="settle"><span class="settle-dot"></span><strong>Settled.</strong> OK to press Test.</p>`;
+      if (c.state === 'settled') return html`<p class="settle settle-ok" data-role="settle"><span class="settle-dot"></span><strong>Settled.</strong> OK to press ${R.direct() ? 'Start scan' : 'Test'}.</p>`;
       if (c.state === 'moving') return html`<p class="settle settle-wait" data-role="settle"><span class="settle-dot"></span><strong>Still settling.</strong> The level is moving fast; give it a minute.</p>`;
       if (c.state === 'bouncing') return html`<p class="settle settle-wait" data-role="settle"><span class="settle-dot"></span><strong>Bouncing.</strong> Check for wind, a bump, or air in the tube.</p>`;
       return html`<p class="settle settle-check" data-role="settle"><span class="settle-dot"></span>Checking it's settled… ${c.wait > 0 ? c.wait + ' s' : ''}</p>`;
@@ -296,14 +302,15 @@
       const a = analysisFor(s);
       return K.earlyStop(s.readings, { threshold: a.evap + a.margin });
     }
+    const stopHint = (other) => (R.direct() ? 'You can tap Stop now.' : 'You can stop now (here and in ' + other + ').');
     function verdictTpl(s) {
       const v = verdictOf(s);
       if (!v) return '';
       const amount = v.rate != null ? S.signedIn(v.rate) + (v.plusMinus != null ? ' ±' + fmtPm(v.plusMinus) : '') + ' a day' : '';
       const other = appName(R.state().device ? R.state().device.model : 2);
       switch (v.state) {
-        case 'leak': return html`<span class="verdict verdict-in"><strong>Answer is in: leaking, ${amount}.</strong> You can stop now (here and in ${other}).</span>`;
-        case 'normal': return html`<span class="verdict verdict-in"><strong>Answer is in: not leaking, ${amount}</strong> (within evaporation). You can stop now (here and in ${other}).</span>`;
+        case 'leak': return html`<span class="verdict verdict-in"><strong>Answer is in: leaking, ${amount}.</strong> ${stopHint(other)}</span>`;
+        case 'normal': return html`<span class="verdict verdict-in"><strong>Answer is in: not leaking, ${amount}</strong> (within evaporation). ${stopHint(other)}</span>`;
         case 'rising': return html`<span class="verdict verdict-warn"><strong>The water is going up</strong> (${amount}): something is adding water. Find it, then rescan.</span>`;
         case 'disturbed': return html`<span class="verdict verdict-wait">Wind or a bump: waiting for calm readings.</span>`;
         case 'changing': return html`<span class="verdict verdict-wait">The rate is still changing: keep going.${amount ? ' So far ' + amount + '.' : ''}</span>`;
@@ -514,7 +521,7 @@
       if (a && a.testId === t.id) {
         const btn = $('[data-act="record"][data-id="' + a.scanId + '"]', root);
         const left = Math.max(0, Math.ceil(a.durationSec - (Date.now() - a.start) / 1000));
-        if (btn) btn.textContent = answerIn === a.scanId ? 'Stop now · answer is in' : 'Stop recording · ' + LV.charts.mmss(left) + ' left';
+        if (btn) btn.textContent = answerIn === a.scanId ? 'Stop now · answer is in' : (R.direct() ? 'Stop scan · ' : 'Stop recording · ') + LV.charts.mmss(left) + ' left';
         if (btn) btn.classList.toggle('answer-in', answerIn === a.scanId);
       }
       t.scans.forEach((s) => {
@@ -655,7 +662,7 @@
       } else if (act === 'lv-connect') {
         await R.connect();
       } else if (act === 'lv-choose') {
-        await R.connectTo(btn.dataset.id, btn.dataset.name);
+        await R.connectTo(btn.dataset.id, btn.dataset.name, btn.dataset.how);
       } else if (act === 'lv-disconnect') {
         if (R.recordingScan() && !confirm('Stop recording and disconnect? The readings so far are kept.')) return;
         await R.disconnect();
