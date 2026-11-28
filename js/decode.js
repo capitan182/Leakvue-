@@ -150,8 +150,9 @@
   const LEAKVUE_PX_SCALE = 3 * 1048576;
   const LEAKVUE_IN_PER_PX = 0.02113;
   function leakvue(bytes) {
-    // 5 bytes during a test; 4 bytes (no counter, then a 1-byte 01) on the ALD Sensor Details screen
-    if (!bytes || bytes.length < 4) return null;
+    // 5 bytes during a test; 4 bytes (no counter, then a 1-byte 01) on the ALD Sensor Details screen.
+    // Other lengths aren't levels: the 1-byte status, the Align picture, the "V2.0.5" version text.
+    if (!bytes || (bytes.length !== 4 && bytes.length !== 5)) return null;
     const counter = bytes.length >= 5 ? bytes[4] : null;
     if (bytes[0] === 0xff && bytes[1] === 0x7f) return { counter, error: true, raw: null, px: null, status: bytes[0] };
     const raw = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0; // 32-bit big-endian, unsigned

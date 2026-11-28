@@ -91,6 +91,9 @@ assert.strictEqual(D.leakvue([0xff, 0x7f, 0xff, 0xff]).error, true);
 // too short (the 1-byte 01 that follows each slow reading is not a reading)
 assert.strictEqual(D.leakvue([0x84, 0x53, 0x8d]), null);
 assert.strictEqual(D.leakvue([0x01]), null);
+// the answer to "V" (firmware version) arrives on the same value; it is not a level
+assert.strictEqual(D.leakvue([0x56, 0x32, 0x2e, 0x30, 0x2e, 0x35]), null, 'V2.0.5');
+assert.strictEqual(D.leakvue([0x56, 0x32, 0x2e, 0x30, 0x2e, 0x35, 0x01]), null, 'V2.0.5 + status');
 assert.strictEqual(D.leakvue(null), null);
 // higher value during the sensor-waving spike than at rest (matches the app's graph going up)
 assert.ok(D.leakvue([0x88, 0x3b, 0xad, 0x26, 0x0a]).raw > D.leakvue([0x84, 0x53, 0x8d, 0x9d, 0x86]).raw, 'wave reads higher');

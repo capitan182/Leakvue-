@@ -35,7 +35,16 @@
   // LeakVue 2 commands, copied from the owner's capture of the ALD app (28 Nov 2026): one ASCII letter,
   // written without response to the serial port's "data to the device" value. Only these, only on a tap.
   const DSPS_TO_DEVICE = '0783b03e-8535-b5a0-7140-a304d2495cba';
+  // Before the letters work, the ALD app unlocks the serial link at connect (owner's second capture,
+  // 28 Nov 2026): it writes "0x01" (as text) to flow control, then two AT commands to the Bluetooth chip's
+  // command service (Dialog CodeLess), each answered "OK": ATr+BINREQ and AT+BINREQACK (switch to data mode).
+  const CL_IN = '914f8fb9-e8cd-411d-b7d1-14594de45425';    // AT command to the chip (write with response)
+  const CL_OUT = '3bb535aa-50b2-4fbe-aa09-6b06dc59a404';   // its answer (read)
+  const CL_READY = 'e2048b39-d4f9-4a45-9f25-1856c10d5639'; // "answer ready" (notify)
+  const UNLOCK_FLOW = '30783031';                           // the text "0x01", exactly as the ALD app sends it
+  const UNLOCK_AT = ['ATr+BINREQ', 'AT+BINREQACK'];
   const LV2_COMMANDS = {
+    V: { label: 'Firmware version (V)', what: 'ask for the firmware version' },
     L: { label: 'Ask for a level (L)', what: 'ask for one level reading' },
     B: { label: 'Start test (B)', what: 'start a test: readings stream about 5 a second' },
     Q: { label: 'Stop test (Q)', what: 'stop the test' },
@@ -301,8 +310,13 @@
         </div>` : ''}
       ${c.status === 'connected' && c.cmd ? html`
         <div class="lab-step lab-cmds">
-          <strong>Run the LeakVue 2 from here.</strong> <strong>Close the ALD app first.</strong> Each button sends one letter,
-          exactly what the ALD app sends (from your Bluetooth capture), and nothing else. Every send is written to the log.
+          <strong>Run the LeakVue 2 from here.</strong> <strong>Close the ALD app first.</strong> Each button sends exactly
+          what the ALD app sends (from your Bluetooth captures), and nothing else. Every send is written to the log.
+          ${c.clIn && c.clOut ? html`
+            <p class="small">${c.unlocked
+              ? html`<strong class="tone-ok">Unlocked.</strong>${c.version ? html` Firmware ${c.version}.` : ''}`
+              : html`<strong>Step 1: Unlock.</strong> Sends the two "switch to data mode" commands the ALD app sends when it connects. The LeakVue ignores the letters until this is done.`}</p>
+            <div class="btn-row"><button type="button" class="btn btn-sm ${c.unlocked ? '' : 'btn-primary'}" data-act="unlock" ${c.busy ? 'disabled' : ''}>${c.unlocked ? 'Unlock again' : 'Unlock'}</button></div>` : ''}
           <div class="btn-row">
             ${Object.keys(LV2_COMMANDS).map((k) => html`<button type="button" class="btn btn-sm" data-act="cmd" data-letter="${k}" ${c.busy ? 'disabled' : ''}>${LV2_COMMANDS[k].label}</button>`)}
           </div>
@@ -468,6 +482,12 @@
   function record(ch, kind, hex, t) {
     const bytes = D.hexToBytes(hex);
     t = t || Date.now();
+    const c0 = S.conn;
+    if (c0 && kind === 'NOTIFY') {
+      (c0.waiters || []).filter((w) => w.ch === ch).forEach((w) => w.resolve(bytes));
+      c0.waiters = (c0.waiters || []).filter((w) => w.ch !== ch);
+      if (c0.cmd && ch.isData && bytes[0] === 0x56 && bytes.length >= 4) c0.version = D.ascii(bytes.filter((b) => b >= 32));
+    }
     let extra = '';
     if (kind === 'NOTIFY') {
       if (ch.notifyCount) extra = ' +' + (t - ch.lastNotifyT) + 'ms';
@@ -637,6 +657,53 @@
     mark('devices');
   }
 
+  /** Resolves with the next value the device pushes on ch, or null after ms. */
+  function nextNotify(c, ch, ms) {
+    return new Promise((resolve) => {
+      const w = { ch, resolve: (v) => { clearTimeout(timer); resolve(v); } };
+      const timer = setTimeout(() => { c.waiters = (c.waiters || []).filter((x) => x !== w); resolve(null); }, ms);
+      c.waiters = (c.waiters || []).concat([w]);
+    });
+  }
+  const textHex = (txt) => Array.from(txt).map((ch) => ch.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+
+  /** The ALD app's connect-time handshake, step for step (see UNLOCK_AT). Stops at the first answer that isn't OK. */
+  async function unlock(c) {
+    c.busy = true;
+    mark('conn');
+    try {
+      if (c.flow) {
+        await LV.ble.writeNoReply(c.id, c.flow.service, c.flow.uuid, UNLOCK_FLOW);
+        log('WRITE', c.flow.alias + ' "0x01" (' + UNLOCK_FLOW + ') = flow control, exactly as the ALD app sends it');
+      }
+      for (const cmd of UNLOCK_AT) {
+        const hex = textHex(cmd) + '00';
+        const ready = c.clReady ? nextNotify(c, c.clReady, 3000) : Promise.resolve(null);
+        await LV.ble.write(c.id, c.clIn.service, c.clIn.uuid, hex);
+        log('WRITE', c.clIn.alias + ' "' + cmd + '" (' + hex + ') = switch the serial link to data mode, as the ALD app does');
+        const got = await ready;
+        if (!got) log('NOTE', 'No "answer ready" signal within 3 s; reading the answer anyway');
+        const ans = D.hexToBytes(await LV.ble.read(c.id, c.clOut.service, c.clOut.uuid));
+        const text = D.ascii(ans.filter((b) => b >= 32));
+        log('READ', c.clOut.alias + ' ' + D.bytesToHex(ans) + ' | "' + text + '"');
+        if (!/OK/.test(text)) throw new Error('the LeakVue answered "' + (text || 'nothing') + '" to ' + cmd);
+      }
+      c.unlocked = true;
+      log('READY', 'Unlocked: the LeakVue should now answer the letters');
+      toast('Unlocked');
+      // The ALD app then asks for the firmware version; do the same, it's a harmless first test.
+      await LV.ble.writeNoReply(c.id, c.cmd.service, c.cmd.uuid, textHex('V'));
+      c.lastCmd = 'V';
+      log('WRITE', c.cmd.alias + ' "V" (56) = ' + LV2_COMMANDS.V.what);
+    } catch (err) {
+      log('ERROR', 'Unlock failed: ' + LV.native.errText(err));
+      toast('Unlock failed: ' + LV.native.errText(err), 'error');
+    } finally {
+      c.busy = false;
+      mark('conn');
+    }
+  }
+
   // The test screen's recorder and the Lab share the Bluetooth plugin's listeners, so only one connects at a time.
   LV.labConnectedId = () => (S.conn && S.conn.status !== 'disconnected' ? S.conn.id : null);
 
@@ -687,6 +754,9 @@
           };
           if (D.normUuid(svc.uuid) === DSPS && D.normUuid(chr.uuid) === DSPS_FLOW && ch.props.writeWithoutResponse) c.flow = ch;
           if (D.normUuid(svc.uuid) === DSPS && D.normUuid(chr.uuid) === DSPS_TO_DEVICE && ch.props.writeWithoutResponse) c.cmd = ch;
+          if (D.normUuid(chr.uuid) === CL_IN) c.clIn = ch;
+          if (D.normUuid(chr.uuid) === CL_OUT) c.clOut = ch;
+          if (D.normUuid(chr.uuid) === CL_READY) c.clReady = ch;
           c.chars.set(key, ch);
           entry.chars.push(key);
           log('CHAR', ch.alias + ' = ' + D.shortUuid(chr.uuid) + ' in service ' + D.shortUuid(svc.uuid) +
@@ -893,6 +963,10 @@
             toast('Sent "ready"');
             mark('conn');
           }
+        }
+        else if (act === 'unlock') {
+          const c = S.conn;
+          if (c && c.clIn && c.clOut && c.status === 'connected' && !c.busy) await unlock(c);
         }
         else if (act === 'cmd') {
           const c = S.conn;

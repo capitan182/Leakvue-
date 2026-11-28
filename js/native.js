@@ -179,6 +179,11 @@
       await ble().startNotifications({ deviceId, service, characteristic, timeout: 5000 });
     },
 
+    /** Send bytes (hex string) and wait for the device to confirm it got them (a write "with response"). */
+    async write(deviceId, service, characteristic, hex) {
+      await ble().write({ deviceId, service, characteristic, value: hex, timeout: 5000 });
+    },
+
     /** Send bytes (hex string) without asking for a reply. The Lab uses this for one thing only: the serial port's "ready" signal. */
     async writeNoReply(deviceId, service, characteristic, hex) {
       await ble().writeWithoutResponse({ deviceId, service, characteristic, value: hex });
