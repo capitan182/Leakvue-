@@ -67,20 +67,37 @@
     return { slope, intercept, r2: syy > 0 ? 1 - ssRes / syy : 1 };
   }
 
+  const rateCache = new WeakMap();
+
   /** Raw rate for one scan: { inPerDay (positive = water going down), dropIn, durationMin, source } */
   function scanRate(scan) {
     const r = Array.isArray(scan.readings) ? scan.readings : null;
     if (r && r.length >= 3) {
+      // Recorded scans are re-checked on every screen; remember the answer until readings change.
+      const hit = rateCache.get(r);
+      if (hit && hit.n === r.length && hit.useAll === !!scan.useAll) return hit.rate;
       const fit = fitLine(r);
       const spanSec = r[r.length - 1][0] - r[0][0];
       if (fit && spanSec > 0) {
-        return {
-          inPerDay: -fit.slope * 86400,
-          dropIn: -fit.slope * spanSec,
+        // Leave out wind gusts and bumps (calmParts) unless the tech asked to use every reading.
+        const cp = calmParts(r);
+        const use = scan.useAll || !cp || !cp.applied || !cp.segments.length
+          ? (cp ? Object.assign({}, cp, { applied: false, slope: fit.slope, segments: [{ t0: r[0][0], t1: r[r.length - 1][0], intercept: fit.intercept }], excluded: [], calmSec: spanSec, share: 1, enough: true }) : null)
+          : cp;
+        const slope = use ? use.slope : fit.slope;
+        const u = use ? rateWithUncertainty(r, use) : null;
+        const rate = {
+          inPerDay: -slope * 86400,
+          dropIn: -slope * spanSec,
           durationMin: spanSec / 60,
           source: 'readings',
-          fit,
+          fit: use && use.applied ? { slope, intercept: use.segments[0].intercept, r2: fit.r2 } : fit,
+          calm: use && use.applied ? use : null,
+          calmFound: !!(cp && cp.applied),   // disturbances were found (even if the tech chose to use all)
+          plusMinus: u ? u.plusMinus : null,
         };
+        rateCache.set(r, { n: r.length, useAll: !!scan.useAll, rate });
+        return rate;
       }
     }
     let drop = num(scan.dropIn);
@@ -316,17 +333,24 @@
    *   bounceIn, thirds: [in/day…] | null, plusMinus (in/day) | null }
    * extra.skipped = out-of-zone readings left out while recording.
    */
-  function scanQuality(readings, extra) {
-    if (!Array.isArray(readings) || readings.length < 10) return null;
+  function scanQuality(all, extra) {
+    if (!Array.isArray(all) || all.length < 10) return null;
     const Q = QUALITY;
-    const n = readings.length;
-    const t0 = readings[0][0];
-    const span = readings[n - 1][0] - t0;
+    const t0 = all[0][0];
+    const span = all[all.length - 1][0] - t0;
     if (!(span >= 30)) return null;
-    const fit = fitLine(readings);
-    if (!fit) return null;
     const issues = [];
     const add = (code, level, more) => issues.push(Object.assign({ code, level }, more || {}));
+    // Gusts and bumps that calmParts leaves out are reported once, and the rest is judged on the calm
+    // readings (steps lined up), the same readings the rate comes from.
+    const cp = extra && extra.useAll ? null : calmParts(all);
+    const calmUsed = !!(cp && cp.applied && cp.segments.length);
+    if (cp && cp.applied) add('calm', cp.enough ? 'info' : 'poor', { excluded: cp.excluded, calmSec: cp.calmSec });
+    const readings = calmUsed ? calmReadings(all, cp) : all;
+    const n = readings.length;
+    if (n < 10) return { grade: 'poor', issues, bounceIn: null, thirds: null, plusMinus: null };
+    const fit = fitLine(readings);
+    if (!fit) return null;
 
     // Bounce: typical reading-to-reading jitter (median-based, so a few glitches don't count, and a
     // one-off jump or a slow drift doesn't either; those have their own checks below).
@@ -357,9 +381,9 @@
     if (jumps.length && !(bouncy && jumps.length > 3)) add('jump', 'poor', Object.assign({ count: jumps.length }, jumps[0]));
 
     // Gaps: stretches with no readings.
-    for (let i = 1; i < n; i++) {
-      const dt = readings[i][0] - readings[i - 1][0];
-      if (dt > Q.gapSec) add('gap', dt > span * 0.1 ? 'poor' : 'fair', { at: readings[i - 1][0] - t0, value: dt });
+    for (let i = 1; i < all.length; i++) {
+      const dt = all[i][0] - all[i - 1][0];
+      if (dt > Q.gapSec) add('gap', dt > span * 0.1 ? 'poor' : 'fair', { at: all[i - 1][0] - t0, value: dt });
     }
 
     // Out of the testing zone.
@@ -396,7 +420,9 @@
     }
 
     const grade = issues.some((x) => x.level === 'poor') ? 'poor' : issues.some((x) => x.level === 'fair') ? 'fair' : 'good';
-    return { grade, issues, bounceIn, thirds, plusMinus };
+    // When too much was disturbed, that line already covers the jumps (the bounce line still says how much).
+    const tooDisturbed = issues.some((x) => x.code === 'calm' && x.level === 'poor');
+    return { grade, issues: tooDisturbed ? issues.filter((x) => x.code !== 'jump') : issues, bounceIn, thirds, plusMinus };
   }
 
   /**
@@ -421,8 +447,178 @@
     return { state: 'settled', rate };
   }
 
+  /* ---------- Calm parts: measure around a gust or a bump instead of redoing the scan ----------
+   * A gust tilts and sloshes the pool and pushes on the canister; a bump knocks the float. Both show
+   * as 2-second medians that rock against their neighbours or step away from the trend. We leave those
+   * stretches out (plus some settling time after), and fit ONE rate across the calm stretches with a
+   * separate starting level for each, so a step a gust leaves behind isn't counted as water lost.
+   * A leak doesn't change speed in 15 minutes, so the calm stretches share one slope. */
+  const CALM = {
+    swayFloor: 0.0004,  // in; a 2-s median this far from its neighbours is disturbed…
+    swayTimes: 6,       // …or this many times the scan's own typical sway (≈ 4 standard deviations)
+    stepSigmas: 5,      // a step between 2-s medians beyond this many of the scan's own typical steps
+    swayCap: 0.0012,    // …but rocking past this always counts, even if it lasts most of the scan
+    stepCap: 0.003,
+    padBefore: 4,       // seconds left out before a disturbance…
+    padAfter: 30,       // …and after it, while the pool and canister calm down
+    minSegSec: 30,      // calm stretches shorter than this aren't used
+    minShare: 0.5,      // at least half the scan must be calm…
+    minCalmSec: 240,    // …and at least 4 minutes of it (or 60% of a shorter scan)
+    blockSec: 10,       // residuals averaged in 10-s blocks for the ± (slow rocking isn't independent)
+  };
+
+  /**
+   * { applied, slope, segments: [{ t0, t1, intercept }], excluded: [[t0, t1]], calmSec, spanSec, share, enough }
+   * applied = false when nothing was disturbed (then it is the ordinary fit). null if too few readings.
+   */
+  function calmParts(readings) {
+    if (!Array.isArray(readings) || readings.length < 10) return null;
+    const n = readings.length;
+    const t0 = readings[0][0], tEnd = readings[n - 1][0];
+    const span = tEnd - t0;
+    if (!(span >= 30)) return null;
+    const fit0 = fitLine(readings);
+    if (!fit0) return null;
+    const plain = { applied: false, slope: fit0.slope, segments: [{ t0, t1: tEnd, intercept: fit0.intercept }], excluded: [], calmSec: span, spanSec: span, share: 1, enough: true };
+
+    const bins = binMedians(readings, QUALITY.bin);
+    if (bins.length < 6) return plain;
+    const sway = bins.map((b, i) => {
+      const nb = bins.slice(Math.max(0, i - 2), i + 3).filter((_, k) => k !== Math.min(i, 2));
+      return Math.abs(b[1] - nb.reduce((a, x) => a + x[1] - fit0.slope * (x[0] - b[0]), 0) / nb.length);
+    });
+    const lim = Math.max(CALM.swayFloor, Math.min(CALM.swayCap, CALM.swayTimes * median(sway)));
+    // A real gust lasts several seconds: count rocking only when a neighbouring window rocks too.
+    // A step only counts if the level stays moved (3 windows after vs 3 before), so one spike can't.
+    const d = bins.map((b) => b[1] - fit0.slope * b[0]);
+    const steps = d.map((v, i) => (i ? v - d[i - 1] : 0));
+    const stepLim = Math.max(QUALITY.jumpIn, Math.min(CALM.stepCap, CALM.stepSigmas * 1.4826 * median(steps.slice(1).map(Math.abs))));
+    const bad = [];
+    bins.forEach((b, i) => {
+      const rocking = sway[i] > lim && ((i > 0 && sway[i - 1] > lim / 2) || (i + 1 < bins.length && sway[i + 1] > lim / 2));
+      const stays = i >= 3 && i + 3 <= bins.length && Math.abs(median(d.slice(i, i + 3)) - median(d.slice(i - 3, i))) > stepLim;
+      if (rocking || stays) bad.push(b[0]);
+    });
+    if (!bad.length) return plain;
+
+    // Disturbed intervals, padded and merged
+    const excluded = [];
+    for (const tb of bad) {
+      const a = Math.max(t0, tb - QUALITY.bin / 2 - CALM.padBefore), z = Math.min(tEnd, tb + QUALITY.bin / 2 + CALM.padAfter);
+      const last = excluded[excluded.length - 1];
+      if (last && a <= last[1]) last[1] = Math.max(last[1], z);
+      else excluded.push([a, z]);
+    }
+    // Calm stretches = what's left, if long enough
+    const segs = [];
+    let from = t0;
+    for (const [a, z] of excluded.concat([[tEnd + 1, tEnd + 1]])) {
+      const to = Math.min(a, tEnd);
+      if (to - from >= CALM.minSegSec) segs.push({ t0: from, t1: to });
+      from = z;
+    }
+    // One slope, a level per stretch
+    let sxx = 0, sxy = 0;
+    const parts = [];
+    for (const s of segs) {
+      const pts = readings.filter((p) => p[0] >= s.t0 && p[0] <= s.t1);
+      if (pts.length < 5) continue;
+      const mt = pts.reduce((a, p) => a + p[0], 0) / pts.length, my = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+      for (const p of pts) { sxx += (p[0] - mt) * (p[0] - mt); sxy += (p[0] - mt) * (p[1] - my); }
+      parts.push(Object.assign(s, { mt, my }));
+    }
+    const calmSec = parts.reduce((a, s) => a + (s.t1 - s.t0), 0);
+    const enough = calmSec >= Math.min(CALM.minCalmSec, 0.6 * span) && calmSec >= CALM.minShare * span;
+    if (!parts.length || !sxx) return Object.assign({}, plain, { applied: true, excluded, calmSec: 0, share: 0, enough: false, segments: [] });
+    const slope = sxy / sxx;
+    return {
+      applied: true, slope, excluded,
+      segments: parts.map((s) => ({ t0: s.t0, t1: s.t1, intercept: s.my - slope * s.mt })),
+      calmSec, spanSec: span, share: calmSec / span, enough,
+    };
+  }
+
+  /** Readings in the calm stretches with each stretch's level lined up with the first (steps taken out). */
+  function calmReadings(readings, cp) {
+    if (!cp || !cp.applied || !cp.segments.length) return readings;
+    const base = cp.segments[0].intercept;
+    const out = [];
+    for (const s of cp.segments) {
+      const shift = s.intercept - base;
+      for (const p of readings) if (p[0] >= s.t0 && p[0] <= s.t1) out.push([p[0], p[1] - shift]);
+    }
+    return out;
+  }
+
+  /**
+   * The loss rate (in/day, positive = going down) and how sure we are: ± covers about 95% (2 standard
+   * errors). Residuals are averaged in 10-s blocks first, since a float that rocks every few seconds
+   * gives readings that aren't independent. null if too few readings.
+   */
+  function rateWithUncertainty(readings, cp) {
+    cp = cp || calmParts(readings);
+    if (!cp || !cp.segments.length) return null;
+    const blocks = []; // [t, mean residual, segment]
+    cp.segments.forEach((s, k) => {
+      const groups = new Map();
+      for (const p of readings) {
+        if (p[0] < s.t0 || p[0] > s.t1) continue;
+        const key = Math.floor((p[0] - s.t0) / CALM.blockSec);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(p);
+      }
+      groups.forEach((g) => {
+        const t = g.reduce((a, p) => a + p[0], 0) / g.length;
+        const r = g.reduce((a, p) => a + p[1] - (s.intercept + cp.slope * p[0]), 0) / g.length;
+        blocks.push([t, r, k]);
+      });
+    });
+    const dof = blocks.length - cp.segments.length - 1;
+    if (dof < 3) return { rate: -cp.slope * 86400, plusMinus: null, calm: cp };
+    let sxx = 0;
+    cp.segments.forEach((s, k) => {
+      const bs = blocks.filter((b) => b[2] === k);
+      const mt = bs.reduce((a, b) => a + b[0], 0) / (bs.length || 1);
+      bs.forEach((b) => { sxx += (b[0] - mt) * (b[0] - mt); });
+    });
+    const s2 = blocks.reduce((a, b) => a + b[1] * b[1], 0) / dof;
+    const se = Math.sqrt(s2 / sxx);
+    return { rate: -cp.slope * 86400, plusMinus: 2 * se * 86400, calm: cp };
+  }
+
+  /* ---------- Early stop: end the scan once the answer is certain ----------
+   * opts.threshold = the loss (in/day) above which it's a leak: evaporation + margin, as in scanResult.
+   * Certain = at least opts.minSec (4 min) in, enough calm readings, the rate not changing, the ± small
+   * (0.05 in/day or 10% of the rate), and the whole ± range on one side of the line (or clearly rising).
+   * { state: 'wait'|'disturbed'|'changing'|'close'|'leak'|'normal'|'rising', rate, plusMinus, wait } */
+  const EARLY = { minSec: 240, precision: 0.05, precisionShare: 0.1 };
+  function earlyStop(readings, opts) {
+    opts = opts || {};
+    const minSec = opts.minSec || EARLY.minSec;
+    if (!Array.isArray(readings) || readings.length < 10) return { state: 'wait', wait: minSec };
+    const span = readings[readings.length - 1][0] - readings[0][0];
+    const u = rateWithUncertainty(readings);
+    const base = u ? { rate: u.rate, plusMinus: u.plusMinus } : {};
+    if (span < minSec) return Object.assign({ state: 'wait', wait: Math.ceil(minSec - span) }, base);
+    if (!u || u.plusMinus == null) return Object.assign({ state: 'wait', wait: 0 }, base);
+    const cp = u.calm;
+    const tEnd = readings[readings.length - 1][0];
+    if (!cp.enough || (cp.excluded.length && cp.excluded[cp.excluded.length - 1][1] > tEnd - 5)) return Object.assign({ state: 'disturbed' }, base);
+    // Rate changing? Compare the second half with the whole.
+    const half = calmReadings(readings, cp).filter((p) => p[0] >= readings[0][0] + span / 2);
+    const fh = half.length >= 10 ? fitLine(half) : null;
+    if (fh && Math.abs(-fh.slope * 86400 - u.rate) > Math.max(2 * u.plusMinus, EARLY.precision * 2)) return Object.assign({ state: 'changing' }, base);
+    const precise = u.plusMinus <= Math.max(EARLY.precision, EARLY.precisionShare * Math.abs(u.rate));
+    if (!precise) return Object.assign({ state: 'wait', wait: 0 }, base);
+    const T = opts.threshold != null ? opts.threshold : 0.3;
+    if (u.rate + u.plusMinus < 0) return Object.assign({ state: 'rising' }, base);
+    if (u.rate - u.plusMinus > T) return Object.assign({ state: 'leak' }, base);
+    if (u.rate + u.plusMinus < T) return Object.assign({ state: 'normal' }, base);
+    return Object.assign({ state: 'close' }, base);
+  }
+
   const api = {
-    GAL_PER_SQFT_INCH, BATHTUB_GAL, QUALITY, scanQuality, settleCheck,
+    GAL_PER_SQFT_INCH, BATHTUB_GAL, QUALITY, CALM, EARLY, scanQuality, settleCheck, calmParts, calmReadings, rateWithUncertainty, earlyStop,
     num, surfaceArea, gallonsPerInch, fitLine, scanRate, scanResult, pumpPattern, analyze,
     bodiesOf, bodyIdOf, analyzeAll, headlineBody,
     roundGal, fmtGal, fmtIn, bathtubs, sampleReadings,

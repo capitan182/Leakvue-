@@ -137,7 +137,13 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   q = C.scanQuality(make(900, (t) => leak(1)(t) + rnd() * 0.006));
   assert.ok(q.issues.some((x) => x.code === 'bounce' && x.level === 'poor'), 'bouncy: ' + codes(q));
 
+  // a bump at 5:00 is left out (calm parts), reported once, and the rest grades fine
   q = C.scanQuality(make(900, (t) => leak(1)(t) + (t > 300 ? -0.003 : 0)));
+  const cq = q.issues.find((x) => x.code === 'calm');
+  assert.ok(cq && cq.level === 'info' && cq.excluded.length === 1 && Math.abs(cq.excluded[0][0] - 300) < 10, 'bump left out: ' + JSON.stringify(cq));
+  assert.strictEqual(q.grade, 'good', 'after leaving the bump out: ' + codes(q));
+  // …and with every reading used, it's a jump again
+  q = C.scanQuality(make(900, (t) => leak(1)(t) + (t > 300 ? -0.003 : 0)), { useAll: true });
   const j = q.issues.find((x) => x.code === 'jump');
   assert.ok(j && Math.abs(j.at - 300) < 3 && j.count === 1, 'bump at 5:00: ' + JSON.stringify(j));
   assert.strictEqual(q.grade, 'poor');
@@ -183,6 +189,53 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   assert.ok(Math.abs(sc.rate - 1) < 1e-3, 'rate with clock times ' + sc.rate);
   close(C.fitLine(clock).slope, -1 / 86400, 1e-12, 'fit with big numbers');
   console.log('steadiness tests passed');
+
+  // Calm parts: a gust (40 s of sloshing) that leaves the level 0.0015 in higher
+  const gust = make(900, (t) => leak(1)(t) + rnd() * 4e-5 + (t > 360 && t < 400 ? 0.003 * Math.sin(t * 1.3) : 0) + (t > 380 ? 0.0015 : 0));
+  let r = C.scanRate({ readings: gust });
+  close(r.inPerDay, 1, 0.01, 'gust: calm-parts rate');
+  assert.ok(r.calm && r.calm.excluded.length === 1 && r.calm.excluded[0][0] < 361 && r.calm.excluded[0][1] > 399, 'gust stretch left out ' + JSON.stringify(r.calm && r.calm.excluded));
+  assert.ok(r.calm.enough);
+  assert.ok(Math.abs(C.scanRate({ readings: gust, useAll: true }).inPerDay - 1) > 0.15, 'all readings: the step spoils the rate');
+  // nothing disturbed: ordinary fit, no calm parts
+  r = C.scanRate({ readings: make(900, (t) => leak(1)(t) + rnd() * 4e-5) });
+  assert.strictEqual(r.calm, null);
+  close(r.inPerDay, 1, 0.005, 'quiet scan');
+  // a single spike reading changes nothing
+  const sp = make(900, leak(1)); sp[2000][1] -= 0.07;
+  assert.strictEqual(C.scanRate({ readings: sp }).calm, null, 'one spike is not a disturbance');
+  // the sample test's simulated readings keep their rates
+  for (const [v, seed] of [[0.45, 23], [1.1, 11], [0.27, 37]]) close(C.scanRate({ readings: C.sampleReadings(v, 15, seed) }).inPerDay, v, 0.03, 'sample ' + v);
+  // mostly windy: not enough calm
+  const windy = make(900, (t) => leak(1)(t) + (t > 120 && t < 800 ? 0.003 * Math.sin(t * 1.3) : 0));
+  assert.strictEqual(C.calmParts(windy).enough, false, 'too windy to use');
+  assert.strictEqual(C.scanQuality(windy).issues.find((x) => x.code === 'calm').level, 'poor');
+  console.log('calm-parts tests passed');
+
+  // Early stop. threshold = evaporation 0.2 + margin 0.1 = 0.3 in/day loss.
+  const at = (rd, sec) => rd.filter((p) => p[0] <= sec);
+  const T = { threshold: 0.3 };
+  const big = make(900, (t) => leak(1.5)(t) + rnd() * 4e-5);
+  assert.strictEqual(C.earlyStop(at(big, 120), T).state, 'wait', 'never before 4 minutes');
+  let e = C.earlyStop(at(big, 260), T);
+  assert.strictEqual(e.state, 'leak', 'a clear leak is certain at 4:20: ' + JSON.stringify(e));
+  close(e.rate, 1.5, 0.05, 'early rate');
+  assert.ok(e.plusMinus < 0.05);
+  e = C.earlyStop(at(make(900, (t) => leak(0.05)(t) + rnd() * 4e-5), 260), T);
+  assert.strictEqual(e.state, 'normal', 'clearly within evaporation: ' + JSON.stringify(e));
+  e = C.earlyStop(at(make(900, (t) => -leak(0.5)(t) + rnd() * 4e-5), 260), T);
+  assert.strictEqual(e.state, 'rising', 'water going up');
+  // right on the line with noisy rocking: keep going
+  const closeCall = make(900, (t) => leak(0.3)(t) + 0.0006 * Math.sin(t / 9) + rnd() * 2e-4);
+  e = C.earlyStop(at(closeCall, 300), T);
+  assert.ok(['wait', 'close'].includes(e.state), 'close call keeps going: ' + JSON.stringify(e));
+  // a gust in the last few seconds: wait for calm
+  const late = make(300, (t) => leak(1.5)(t) + (t > 290 ? 0.003 * Math.sin(t * 1.3) : 0));
+  assert.strictEqual(C.earlyStop(late, T).state, 'disturbed');
+  // still catching up (rate changing): not certain
+  const catching = make(400, (t) => leak(1)(t) + 0.01 * Math.exp(-t / 150));
+  assert.strictEqual(C.earlyStop(catching, T).state, 'changing', JSON.stringify(C.earlyStop(catching, T)));
+  console.log('early-stop tests passed');
 }
 
 console.log('calc tests passed');

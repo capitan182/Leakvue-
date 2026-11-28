@@ -235,8 +235,10 @@
         let points;
         const rd = Array.isArray(s.readings) && s.readings.length >= 3 ? s.readings : null;
         if (rd) {
-          const step = Math.max(1, Math.floor(rd.length / 80));
-          points = rd.filter((_, i) => i % step === 0 || i === rd.length - 1).map((p) => [p[0] - rd[0][0], p[1] - rd[0][1]]);
+          // The calm readings (wind gusts and bumps left out, steps lined up): the line the rate comes from.
+          const cr = r.calm ? K.calmReadings(rd, r.calm) : rd;
+          const step = Math.max(1, Math.floor(cr.length / 80));
+          points = cr.filter((_, i) => i % step === 0 || i === cr.length - 1).map((p) => [p[0] - rd[0][0], p[1] - cr[0][1]]);
         } else {
           points = [[0, 0], [r.durationMin * 60, -r.dropIn]]; // typed in: a straight line over the scan
         }

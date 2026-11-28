@@ -695,3 +695,9 @@ body.is-report .appbar { position: static; }
 .q-fair .q-dot { color: var(--warn); }
 .q-poor { border-color: var(--danger); background: var(--danger-soft); }
 .q-poor .q-dot { color: var(--danger); }
+.viz .excluded-band { fill: var(--warn-soft); opacity: 0.85; }
+.verdict { display: block; margin-top: 6px; padding: 6px 10px; border-radius: var(--radius-sm); }
+.verdict-in { background: var(--ok-soft); color: var(--ok); }
+.verdict-wait { background: var(--surface-2); color: var(--muted); }
+.verdict-warn { background: var(--warn-soft); color: var(--warn); }
+.record-btn.running.answer-in { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }

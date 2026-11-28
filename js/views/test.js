@@ -240,8 +240,18 @@
     }
     const GRADE = { good: 'Steady', fair: 'Some wobble', poor: 'Unsteady: think about a rescan' };
     const mmss = (sec) => LV.charts.mmss(sec);
+    const s0 = (q) => q.t0 || 0;
+    // A ± smaller than the 2 decimals we show reads "<0.01" rather than a misleading "0.00".
+    const fmtPm = (v) => (v < 0.005 ? '<0.01' : K.fmtIn(v));
     function issueText(x, q) {
       switch (x.code) {
+        case 'calm': {
+          const parts = x.excluded.map((e) => mmss(e[0] - (s0(q))) + '–' + mmss(e[1] - s0(q))).join(', ');
+          const calmTime = x.calmSec >= 120 ? Math.round(x.calmSec / 60) + ' min' : mmss(x.calmSec);
+          return x.level === 'info'
+            ? 'Left out ' + parts + ' (wind or a bump). The rate comes from the calm ' + calmTime + '.'
+            : 'Too much of the scan was disturbed (' + parts + '): only ' + calmTime + ' calm. Rescan when it’s calmer.';
+        }
         case 'bounce': return 'Readings bounced about ±' + x.value.toFixed(4) + '″: wind, waves, pump vibration or a bump.';
         case 'jump': return 'Sudden jump at ' + mmss(x.at) + (x.count > 1 ? ' (' + x.count + ' jumps)' : '') + ': the canister may have been bumped or the float caught.';
         case 'settling': return 'The start didn’t match the rest: the canister was still catching up. Wait for the green light before pressing Test.';
@@ -253,11 +263,12 @@
     }
     function qualityTpl(s) {
       if (R.recordingScan() === s.id || !s.readings || s.readings.length < 3) return '';
-      const q = K.scanQuality(s.readings, { skipped: s.skipped });
+      const q = K.scanQuality(s.readings, { skipped: s.skipped, useAll: s.useAll });
+      if (q) q.t0 = s.readings[0][0];
       if (!q) return '';
       return html`
         <div class="quality q-${q.grade}">
-          <p><span class="q-dot"></span><strong>Steadiness: ${GRADE[q.grade]}</strong>${q.plusMinus != null ? html` <span class="muted">· rate ±${K.fmtIn(q.plusMinus)} in/day</span>` : ''}</p>
+          <p><span class="q-dot"></span><strong>Steadiness: ${GRADE[q.grade]}</strong>${q.plusMinus != null ? html` <span class="muted">· rate ±${fmtPm(q.plusMinus)} in/day</span>` : ''}</p>
           ${q.issues.length ? html`<ul>${q.issues.map((x) => html`<li>${issueText(x, q)}</li>`)}</ul>` : ''}
         </div>`;
     }
@@ -267,9 +278,38 @@
       if (a && a.scanId === s.id) {
         const n = s.readings ? s.readings.length : 0;
         const last = n ? s.readings[n - 1] : null;
-        return html`<strong>Recording…</strong> ${plural(n, 'reading')}${last ? html` · ${LV.charts.mmss(last[0])} so far` : ''}${a.skipped ? html` · ${plural(a.skipped, 'out-of-zone reading')} skipped` : ''}`;
+        return html`<strong>Recording…</strong> ${plural(n, 'reading')}${last ? html` · ${LV.charts.mmss(last[0])} so far` : ''}${a.skipped ? html` · ${plural(a.skipped, 'out-of-zone reading')} skipped` : ''}${verdictTpl(s)}`;
       }
-      return html`Dropped <strong>${K.fmtIn(rate.dropIn, 4)} in</strong> over ${LV.charts.mmss(rate.durationMin * 60)} (${plural(s.readings.length, 'reading')}) <button type="button" class="btn-link small" data-act="clear-readings" data-id="${s.id}">Clear readings</button>`;
+      const pm = rate.plusMinus != null ? html` · <span class="muted">±${fmtPm(rate.plusMinus)} in/day</span>` : '';
+      const toggle = rate.calmFound
+        ? (s.useAll
+          ? html`<br><span class="small">Using every reading, including wind and bumps.</span> <button type="button" class="btn-link small" data-act="use-calm" data-id="${s.id}">Leave them out</button>`
+          : html`<br><span class="small">Wind or a bump left out (shaded on the graph).</span> <button type="button" class="btn-link small" data-act="use-all" data-id="${s.id}">Use every reading</button>`)
+        : '';
+      return html`Dropped <strong>${K.fmtIn(rate.dropIn, 4)} in</strong> over ${LV.charts.mmss(rate.durationMin * 60)} (${plural(s.readings.length, 'reading')})${pm} <button type="button" class="btn-link small" data-act="clear-readings" data-id="${s.id}">Clear readings</button>${toggle}`;
+    }
+
+    /* ---------- early stop: is the answer already certain? ---------- */
+    let answerIn = null; // scan id whose answer is in (chimed once)
+    function verdictOf(s) {
+      if (!s.readings || s.readings.length < 10) return null;
+      const a = analysisFor(s);
+      return K.earlyStop(s.readings, { threshold: a.evap + a.margin });
+    }
+    function verdictTpl(s) {
+      const v = verdictOf(s);
+      if (!v) return '';
+      const amount = v.rate != null ? S.signedIn(v.rate) + (v.plusMinus != null ? ' ±' + fmtPm(v.plusMinus) : '') + ' a day' : '';
+      const other = appName(R.state().device ? R.state().device.model : 2);
+      switch (v.state) {
+        case 'leak': return html`<span class="verdict verdict-in"><strong>Answer is in: leaking, ${amount}.</strong> You can stop now (here and in ${other}).</span>`;
+        case 'normal': return html`<span class="verdict verdict-in"><strong>Answer is in: not leaking, ${amount}</strong> (within evaporation). You can stop now (here and in ${other}).</span>`;
+        case 'rising': return html`<span class="verdict verdict-warn"><strong>The water is going up</strong> (${amount}): something is adding water. Find it, then rescan.</span>`;
+        case 'disturbed': return html`<span class="verdict verdict-wait">Wind or a bump: waiting for calm readings.</span>`;
+        case 'changing': return html`<span class="verdict verdict-wait">The rate is still changing: keep going.${amount ? ' So far ' + amount + '.' : ''}</span>`;
+        case 'close': return html`<span class="verdict verdict-wait">Close to the evaporation line (${amount}): let it run the full time.</span>`;
+        default: return amount ? html`<span class="verdict verdict-wait">So far ${amount}. ${v.wait ? 'At least ' + mmss(v.wait) + ' more before it can be sure.' : 'Not sure yet.'}</span>` : '';
+      }
     }
 
     function scansTpl() {
@@ -313,7 +353,7 @@
               <div class="scan-actions">${recordTpl(s)}${timerTpl(s)}</div>
             </div>
             ${qualityTpl(s)}
-            <div data-role="chart">${rate ? LV.charts.levelChart(s.readings, rate.fit, { title: S.scanName({ scan: s, index: i }) }) : ''}</div>
+            <div data-role="chart">${rate ? LV.charts.levelChart(s.readings, rate.fit, { title: S.scanName({ scan: s, index: i }), calm: rate.calm }) : ''}</div>
           </article>`;
       })}`;
     }
@@ -474,7 +514,8 @@
       if (a && a.testId === t.id) {
         const btn = $('[data-act="record"][data-id="' + a.scanId + '"]', root);
         const left = Math.max(0, Math.ceil(a.durationSec - (Date.now() - a.start) / 1000));
-        if (btn) btn.textContent = 'Stop recording · ' + LV.charts.mmss(left) + ' left';
+        if (btn) btn.textContent = answerIn === a.scanId ? 'Stop now · answer is in' : 'Stop recording · ' + LV.charts.mmss(left) + ' left';
+        if (btn) btn.classList.toggle('answer-in', answerIn === a.scanId);
       }
       t.scans.forEach((s) => {
         const btn = $('[data-act="timer"][data-id="' + s.id + '"]', root);
@@ -626,9 +667,17 @@
         unlockAudio();
         s.timerStartedAt = null;
         try {
+          answerIn = null;
           const a = R.startRecording({ testId: t.id, scanId: s.id, durationSec: (K.num(s.durationMin) || 15) * 60 });
           s.readings = a.readings;
         } catch (err) { toast(err.message, 'error'); return; }
+        touch();
+        renderScans();
+        renderResults();
+      } else if (act === 'use-all' || act === 'use-calm') {
+        const s = t.scans.find((x) => x.id === btn.dataset.id);
+        if (!s) return;
+        s.useAll = act === 'use-all';
         touch();
         renderScans();
         renderResults();
@@ -660,9 +709,14 @@
       const rate = s.readings && s.readings.length >= 3 ? K.scanRate(s) : null;
       const note = $('[data-role="readings-note"]', art);
       if (note) note.innerHTML = readingsNoteTpl(s, rate);
+      const act = R.state().active;
+      if (act && act.scanId === s.id && answerIn !== s.id) {
+        const v = verdictOf(s);
+        if (v && ['leak', 'normal', 'rising'].includes(v.state)) { answerIn = s.id; chime(); tickTimers(); }
+      }
       const chart = $('[data-role="chart"]', art);
       if (chart && rate) {
-        chart.innerHTML = LV.charts.levelChart(s.readings, rate.fit, { title: S.scanName({ scan: s, index: t.scans.indexOf(s) }) });
+        chart.innerHTML = LV.charts.levelChart(s.readings, rate.fit, { title: S.scanName({ scan: s, index: t.scans.indexOf(s) }), calm: rate.calm });
         LV.charts.enhance(chart);
       }
     }

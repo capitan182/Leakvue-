@@ -78,9 +78,8 @@
   }
 
   function mmss(sec) {
-    const m = Math.floor(sec / 60);
-    const s = Math.round(sec - m * 60);
-    return m + ':' + String(s).padStart(2, '0');
+    const total = Math.max(0, Math.round(sec)); // round first, so 119.6 s reads 2:00, not 1:60
+    return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
   }
 
   let chartSeq = 0;
@@ -100,7 +99,8 @@
 
   /**
    * readings: [[tSec, levelIn]...]; fit from calc.fitLine.
-   * opts: { yMin, yMax (shared scale), title, height, legend (default true) }
+   * opts: { yMin, yMax (shared scale), title, height, legend (default true),
+   *         calm (calc.calmParts result: left-out stretches are shaded, the trend is drawn through each calm stretch) }
    */
   function levelChart(readings, fit, opts) {
     opts = opts || {};
@@ -114,6 +114,9 @@
     const shown = every > 1 ? readings.filter((_, i) => i % every === 0 || i === readings.length - 1) : readings;
     const pts = rebase(shown, fit);
     const tMax = pts[pts.length - 1][0] || 1;
+    const T0 = readings[0][0];
+    const base = fit ? fit.intercept + fit.slope * T0 : readings[0][1];
+    const calm = opts.calm && opts.calm.segments && opts.calm.segments.length ? opts.calm : null;
     let yLo = Math.min.apply(null, pts.map((p) => p[1]));
     let yHi = Math.max.apply(null, pts.map((p) => p[1]));
     if (opts.yMin != null) yLo = Math.min(yLo, opts.yMin);
@@ -153,8 +156,12 @@
             ${xTicks.map((t) => html`
               <text class="tick" x="${x(t)}" y="${H - m.b + 15}" text-anchor="middle">${t / 60}</text>`)}
             <text class="axis-title" x="${m.l + pw / 2}" y="${H - 2}" text-anchor="middle">minutes</text>
+            ${calm ? calm.excluded.map(([a, z]) => html`<rect class="excluded-band" x="${x(a - T0)}" y="${m.t}" width="${Math.max(1, x(z - T0) - x(a - T0))}" height="${ph}"><title>Left out: wind or a bump</title></rect>`) : ''}
             <path class="level-line" d="${line}"></path>
-            ${fit ? html`<line class="trend-line" x1="${x(0)}" y1="${y(0)}" x2="${x(endT)}" y2="${y(trendEnd)}"></line>
+            ${calm ? calm.segments.map((sg) => {
+              const yy = (t) => sg.intercept + calm.slope * t - base;
+              return html`<line class="trend-line" x1="${x(sg.t0 - T0)}" y1="${y(yy(sg.t0))}" x2="${x(sg.t1 - T0)}" y2="${y(yy(sg.t1))}"></line>`;
+            }) : fit ? html`<line class="trend-line" x1="${x(0)}" y1="${y(0)}" x2="${x(endT)}" y2="${y(trendEnd)}"></line>
               <circle class="trend-end" cx="${x(endT)}" cy="${y(trendEnd)}" r="4"></circle>` : ''}
             <g class="hover" visibility="hidden">
               <line class="crosshair" y1="${m.t}" y2="${H - m.b}"></line>

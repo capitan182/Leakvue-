@@ -207,7 +207,7 @@
       ${withReadings.map((x) => html`
         <div class="graph">
           <div class="graph-head"><strong>${S.scanName(x)}</strong> <span class="muted">· ${K.fmtIn(x.result.totalIn)}″ a day</span></div>
-          ${LV.charts.levelChart(x.scan.readings, x.result.fit, { yMin, yMax, height: withReadings.length > 2 ? 132 : 160, legend: false, title: S.scanName(x) })}
+          ${LV.charts.levelChart(x.scan.readings, x.result.fit, { yMin, yMax, height: withReadings.length > 2 ? 132 : 160, legend: false, title: S.scanName(x), calm: x.result.calm })}
         </div>`)}
     `) : '';
 
