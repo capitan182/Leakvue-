@@ -8,8 +8,9 @@
  * - Reading is only done when the tech taps Read. The LeakVue 2 never answers a read, and iOS
  *   hangs up 30 seconds after any unanswered request, so reading automatically killed every
  *   connection.
- * - The only thing it ever writes is the serial port's standard "ready to receive" byte, and only
- *   when the tech taps that button.
+ * - It writes only on a tap: the serial port's standard "ready to receive" byte, and for the LeakVue 2
+ *   the three letters its own app sends (L = one level, B = start test, Q = stop), copied from the
+ *   owner's Bluetooth capture. Nothing else, and every write is logged.
  * - It never touches a firmware-update service, and never tries to get past pairing or encryption.
  *
  * The state lives outside the view so the connection and the log survive switching screens.
@@ -31,6 +32,14 @@
   const LEAKVUE1_SERVICE = '5a460000-4bd6-4b1a-acd4-456a038e3bae';
   const DSPS_FLOW = '0783b03e-8535-b5a0-7140-a304d2495cb9';
   const FLOW_ON = '01';
+  // LeakVue 2 commands, copied from the owner's capture of the ALD app (28 Nov 2026): one ASCII letter,
+  // written without response to the serial port's "data to the device" value. Only these, only on a tap.
+  const DSPS_TO_DEVICE = '0783b03e-8535-b5a0-7140-a304d2495cba';
+  const LV2_COMMANDS = {
+    L: { label: 'Ask for a level (L)', what: 'ask for one level reading' },
+    B: { label: 'Start test (B)', what: 'start a test: readings stream about 5 a second' },
+    Q: { label: 'Stop test (Q)', what: 'stop the test' },
+  };
 
   const S = {
     log: [],                  // { t, kind, text }
@@ -232,7 +241,7 @@
           <div class="lab-reading ${ch.decoded.error ? 'is-err' : ''}">
             ${ch.decoded.error ? 'Float out of the testing zone (no reading)'
               : html`Change since zero <strong>${fmtIn((ch.level - ch.lbase) * ch.decoded.inPerUnit)}</strong>`}
-            <span class="muted small">${ch.decoded.counter == null ? 'slow mode (old app\'s Delta screen)' : 'packet ' + ch.decoded.counter}${ch.drops ? ' · ' + ch.drops + ' dropped' : ''}${ch.errs ? ' · ' + ch.errs + ' sensor errors' : ''}</span>
+            <span class="muted small">${ch.decoded.counter == null ? 'one reading at a time (sensor screen or an L)' : 'packet ' + ch.decoded.counter}${ch.drops ? ' · ' + ch.drops + ' dropped' : ''}${ch.errs ? ' · ' + ch.errs + ' sensor errors' : ''}</span>
           </div>
           ${ch.lbase != null ? html`<div class="muted small">LeakVue ${ch.model} · ${ch.decoded.unitText || ''} · ${ch.model === 1 ? 'inches match the old app\'s Delta' : 'inches match the ALD app\'s Delta'} · ${plural(ch.count, 'reading')}</div>` : ''}
           ${!ch.decoded.error ? html`<button type="button" class="btn btn-sm lab-read" data-act="zero" data-key="${ch.key}">Zero here</button>` : ''}` : ''}
@@ -290,10 +299,19 @@
           <strong>This device names its values.</strong> Reading the names tells us what each one is. It only reads; nothing is sent to the device.
           <div class="btn-row"><button type="button" class="btn btn-sm" data-act="names" ${c.busy || c.stalled ? 'disabled' : ''}>Read the value names</button></div>
         </div>` : ''}
+      ${c.status === 'connected' && c.cmd ? html`
+        <div class="lab-step lab-cmds">
+          <strong>Run the LeakVue 2 from here.</strong> <strong>Close the ALD app first.</strong> Each button sends one letter,
+          exactly what the ALD app sends (from your Bluetooth capture), and nothing else. Every send is written to the log.
+          <div class="btn-row">
+            ${Object.keys(LV2_COMMANDS).map((k) => html`<button type="button" class="btn btn-sm" data-act="cmd" data-letter="${k}" ${c.busy ? 'disabled' : ''}>${LV2_COMMANDS[k].label}</button>`)}
+          </div>
+          ${c.lastCmd ? html`<p class="muted small">Last sent: “${c.lastCmd}” (${LV2_COMMANDS[c.lastCmd].what}). Watch C-box “Serial data from the device” below.</p>` : ''}
+        </div>` : ''}
       ${c.status === 'connected' && c.flow ? html`
         <div class="lab-step">
           <strong>Nothing arriving?</strong> This device sends its data like a serial cable, and it may be waiting
-          for the phone to say "ready". That is the one thing this screen can send: a single standard byte, nothing else.
+          for the phone to say "ready": a single standard byte.
           <div class="btn-row"><button type="button" class="btn btn-sm" data-act="flow" ${c.busy ? 'disabled' : ''}>${c.flowSent ? 'Send "ready" again' : 'Tell the device we\'re ready'}</button></div>
         </div>` : ''}
       ${c.status === 'connected' && Array.from(c.chars.values()).some((ch) => ch.readOk) ? html`
@@ -668,6 +686,7 @@
             userName: '',
           };
           if (D.normUuid(svc.uuid) === DSPS && D.normUuid(chr.uuid) === DSPS_FLOW && ch.props.writeWithoutResponse) c.flow = ch;
+          if (D.normUuid(svc.uuid) === DSPS && D.normUuid(chr.uuid) === DSPS_TO_DEVICE && ch.props.writeWithoutResponse) c.cmd = ch;
           c.chars.set(key, ch);
           entry.chars.push(key);
           log('CHAR', ch.alias + ' = ' + D.shortUuid(chr.uuid) + ' in service ' + D.shortUuid(svc.uuid) +
@@ -872,6 +891,23 @@
             c.flowSent = true;
             log('WRITE', c.flow.alias + ' ' + FLOW_ON + ' (serial port flow control: phone is ready to receive)');
             toast('Sent "ready"');
+            mark('conn');
+          }
+        }
+        else if (act === 'cmd') {
+          const c = S.conn;
+          const k = btn.dataset.letter;
+          if (c && c.cmd && c.status === 'connected' && !c.busy && LV2_COMMANDS[k]) {
+            const hex = k.charCodeAt(0).toString(16);
+            try {
+              await LV.ble.writeNoReply(c.id, c.cmd.service, c.cmd.uuid, hex);
+              c.lastCmd = k;
+              log('WRITE', c.cmd.alias + ' "' + k + '" (' + hex + ') = ' + LV2_COMMANDS[k].what);
+              toast('Sent "' + k + '"');
+            } catch (err) {
+              log('ERROR', 'Send "' + k + '" failed: ' + LV.native.errText(err));
+              toast('Could not send: ' + LV.native.errText(err), 'error');
+            }
             mark('conn');
           }
         }
