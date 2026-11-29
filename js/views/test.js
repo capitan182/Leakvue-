@@ -175,7 +175,7 @@
     function resultLine(s) {
       const a = analysisFor(s);
       const r = K.scanResult(s, { gpi: a.gpi, evap: a.evap, margin: a.margin });
-      if (!r) return html`<span class="muted">Enter the inches a day when the scan finishes.</span>`;
+      if (!r) return html`<span class="muted">${R.connected() ? 'Ready: tap ' + (R.direct() ? 'Start scan' : 'Record from LeakVue') + '.' : 'Connect the LeakVue above, then start this scan.'}</span>`;
       if (r.rising) {
         return html`<span class="tone-warn"><strong>+${K.fmtIn(-r.inPerDay)}″ a day: the water went up</strong>, so water was being added
           (auto-fill, hose, rain or spillover). This scan is left out. Stop the water and scan again.</span>`;
@@ -186,10 +186,6 @@
         : html`<span class="tone-ok"><strong>${S.signedIn(r.totalIn)} a day</strong> · Within normal evaporation range</span>${gal}`;
     }
 
-    function timerTpl(s) {
-      if ((s.readings && s.readings.length) || R.recordingScan() === s.id) return '';
-      return html`<button type="button" class="btn btn-sm timer-btn" data-act="timer" data-id="${s.id}"></button>`;
-    }
 
     /* ---------- recording from the LeakVue (alongside its own app) ---------- */
     const R = LV.recorder;
@@ -349,19 +345,11 @@
                   <span class="field-label">From LeakVue readings</span>
                   <p class="readings-note" data-role="readings-note">${readingsNoteTpl(s, rate)}</p>
                 </div>` : html`
-                ${f('Scan length (min)', 'scans.' + i + '.durationMin', { inputmode: 'decimal' })}
-                <div class="field">
-                  <span class="field-label" id="dir-${s.id}">Water level went</span>
-                  <div class="seg-toggle" role="radiogroup" aria-labelledby="dir-${s.id}">
-                    <label><input type="radio" name="dir-${s.id}" value="down" data-field="scans.${i}.direction" ${s.direction !== 'up' ? 'checked' : ''}><span>Down</span></label>
-                    <label><input type="radio" name="dir-${s.id}" value="up" data-field="scans.${i}.direction" ${s.direction === 'up' ? 'checked' : ''}><span>Up</span></label>
-                  </div>
-                </div>
-                ${f('Inches a day', 'scans.' + i + '.perDay', { inputmode: 'decimal', placeholder: 'e.g. 0.14', hint: 'The ~24 hr number from the LeakVue app. Up means water was being added: that scan is left out.' })}`}
+                ${f('Scan length (min)', 'scans.' + i + '.durationMin', { inputmode: 'decimal', hint: 'How long the LeakVue scans. 15 is standard.' })}`}
             </div>
             <div class="scan-foot">
               <p class="scan-result" data-role="result">${resultLine(s)}</p>
-              <div class="scan-actions">${recordTpl(s)}${timerTpl(s)}</div>
+              <div class="scan-actions">${recordTpl(s)}</div>
             </div>
             ${qualityTpl(s)}
             <div data-role="chart">${rate ? LV.charts.levelChart(s.readings, rate.fit, { title: S.scanName({ scan: s, index: i }), calm: rate.calm }) : ''}</div>
@@ -507,8 +495,8 @@
     }
 
     /* ---------- timers ---------- */
+    // Once a second: the record button's countdown.
     function tickTimers() {
-      let anyRunning = false;
       const a = R.state().active;
       if (a && a.testId === t.id) {
         const btn = $('[data-act="record"][data-id="' + a.scanId + '"]', root);
@@ -516,28 +504,6 @@
         if (btn) btn.textContent = answerIn === a.scanId ? 'Stop now · answer is in' : (R.direct() ? 'Stop scan · ' : 'Stop recording · ') + LV.charts.mmss(left) + ' left';
         if (btn) btn.classList.toggle('answer-in', answerIn === a.scanId);
       }
-      t.scans.forEach((s) => {
-        const btn = $('[data-act="timer"][data-id="' + s.id + '"]', root);
-        const dur = (K.num(s.durationMin) || 15) * 60;
-        if (s.timerStartedAt) {
-          const left = Math.ceil(dur - (Date.now() - s.timerStartedAt) / 1000);
-          if (left <= 0) {
-            s.timerStartedAt = null;
-            touch();
-            chime();
-            const idx = t.scans.indexOf(s) + 1;
-            toast('Scan ' + idx + ' is done. Enter the inches a day.');
-            const input = $('[data-scan="' + s.id + '"] [data-field$=".perDay"]', root);
-            if (input) input.focus();
-          } else {
-            anyRunning = true;
-            if (btn) { btn.textContent = 'Stop timer · ' + LV.charts.mmss(left) + ' left'; btn.classList.add('running'); }
-            return;
-          }
-        }
-        if (btn) { btn.textContent = 'Start ' + LV.charts.mmss(dur) + ' timer'; btn.classList.remove('running'); }
-      });
-      keepAwake(anyRunning);
     }
     const timerInterval = setInterval(tickTimers, 1000);
 
@@ -609,7 +575,7 @@
         const last = $$('.scan', root).pop();
         if (last) {
           last.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          const focus = $(purpose === 'isolation' ? '[data-field$=".isolated"]' : '[data-field$=".perDay"]', last);
+          const focus = purpose === 'isolation' ? $('[data-field$=".isolated"]', last) : null;
           if (focus) focus.focus({ preventScroll: true });
         }
       } else if (act === 'add-body') {
@@ -640,17 +606,6 @@
         renderScans();
         renderResults();
         touch();
-      } else if (act === 'timer') {
-        const s = t.scans.find((x) => x.id === btn.dataset.id);
-        if (!s) return;
-        if (s.timerStartedAt) {
-          s.timerStartedAt = null;
-        } else {
-          unlockAudio();
-          s.timerStartedAt = Date.now();
-        }
-        touch();
-        tickTimers();
       } else if (act === 'lv-connect') {
         await R.connect();
       } else if (act === 'lv-choose') {
