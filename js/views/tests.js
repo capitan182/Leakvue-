@@ -40,6 +40,7 @@
         compareTo: '',
         durationMin: String((settings && settings.scanMinutes) || 15),
         dropIn: '',
+        perDay: '',       // typed-in result: inches a day (the LeakVue app's ~24 hr number)
         direction: 'down', // manual entry: did the level go down or up?
         readings: null,
         timerStartedAt: null,

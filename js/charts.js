@@ -151,7 +151,7 @@
             <title id="${id}-t">${opts.title || 'Water level during the scan'}: dropped ${fmtIn(-trendEnd, 4)} inches over ${mmss(endT)}</title>
             ${yTicks.map((v) => html`
               <line class="gridline" x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}"></line>
-              <text class="tick" x="${m.l - 6}" y="${y(v) + 3.5}" text-anchor="end">${v === 0 ? '0″' : (v > 0 ? '+' : '−') + Math.abs(v).toFixed(dec) + '″'}</text>`)}
+              ${v === 0 ? html`<text class="tick" x="${m.l - 6}" y="${y(v) + 3.5}" text-anchor="end">start</text>` : ''}`)}
             <line class="axis" x1="${m.l}" x2="${m.l}" y1="${m.t}" y2="${H - m.b}"></line>
             ${xTicks.map((t) => html`
               <text class="tick" x="${x(t)}" y="${H - m.b + 15}" text-anchor="middle">${t / 60}</text>`)}
@@ -201,7 +201,7 @@
         dot.setAttribute('cx', px); dot.setAttribute('cy', py);
         hover.setAttribute('visibility', 'visible');
         const v = best[1];
-        tip.textContent = mmss(best[0]) + '  ·  ' + (v === 0 ? '0' : (v > 0 ? '+' : '−') + Math.abs(v).toFixed(Math.max(3, g.dec))) + ' in';
+        tip.textContent = mmss(best[0]) + ' into the scan';
         tip.hidden = false;
         const left = (px / g.W) * rect.width;
         tip.style.left = Math.max(4, Math.min(rect.width - tip.offsetWidth - 4, left - tip.offsetWidth / 2)) + 'px';

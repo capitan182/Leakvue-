@@ -701,3 +701,10 @@ body.is-report .appbar { position: static; }
 .verdict-wait { background: var(--surface-2); color: var(--muted); }
 .verdict-warn { background: var(--warn-soft); color: var(--warn); }
 .record-btn.running.answer-in { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+
+/* Graphs page: text for ServiceTitan + the scan cards */
+.st-copy textarea { display: block; width: 100%; margin: 8px 0 12px; padding: 10px 12px; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); background: var(--surface-2); color: inherit; font: inherit; font-size: 16px; line-height: 1.55; resize: none; overflow: hidden; }
+.graphs-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin: 22px 0 4px; }
+.graphs-head h2 { margin: 0; }
+.graphs-tip { margin: 0 0 12px; }

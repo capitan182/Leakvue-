@@ -238,4 +238,13 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   console.log('early-stop tests passed');
 }
 
+// Typed in as inches a day
+{
+  close(C.scanRate({ perDay: '0.14', durationMin: '15' }).inPerDay, 0.14, 1e-12, 'per day as typed');
+  close(C.scanRate({ perDay: '0.14', direction: 'up' }).inPerDay, -0.14, 1e-12, 'up = water added');
+  close(C.scanRate({ perDay: '-0.14' }).inPerDay, 0.14, 1e-12, 'a typed minus is just the down direction');
+  close(C.scanRate({ perDay: '1.44', durationMin: '15' }).dropIn, 0.015, 1e-12, 'drop over the scan, for the straight-line graph');
+  assert.strictEqual(C.scanRate({ perDay: '' }), null);
+  console.log('per-day entry tests passed');
+}
 console.log('calc tests passed');

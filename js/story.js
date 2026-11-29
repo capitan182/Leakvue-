@@ -219,18 +219,46 @@
    * Scans where water was being added are left out. In the order the tech ran them.
    * [{ title, inches (loss a day), leak, points: [[seconds, levelChangeInches]], seconds }]
    */
+  /** The title techs use for a scan: "Pool on", "Spa off", "Return lines closed off". With a pool and spa
+   *  tested separately, on/off scans say which one: "Pool only on", "Spa only off" (owner's wording). */
+  function scanTitle(test, scan, multi) {
+    if (scan.purpose === 'isolation') return (scan.isolated || 'A line') + ' closed off';
+    const id = C.conditionOf(scan).id;
+    const name = bodyName(test, K.bodyIdOf(scan, test));
+    if (multi && (id === 'on' || id === 'off')) return name + ' only ' + id;
+    return (C.plain.scanTitles[id] || '{body}').replace('{body}', name);
+  }
+  const isMulti = (test, settings) => K.analyzeAll(test, settings).filter((x) => x.a.done.length).length > 1;
+
+  /**
+   * Lines to paste into the ServiceTitan report, one per scan in the order they were run (owner's format):
+   *   Pool only on: -0.97" Leaking!
+   *   Spa only off: -0.19" Within normal evaporation range
+   * Plain " (not ″) so it pastes cleanly anywhere.
+   */
+  function copyLines(test, settings) {
+    const multi = isMulti(test, settings);
+    const rows = [];
+    K.analyzeAll(test, settings).forEach(({ a }) => {
+      a.done.forEach((x) => {
+        const r = x.result;
+        const title = scanTitle(test, x.scan, multi);
+        let text;
+        if (r.rising) text = '+' + K.fmtIn(-r.inPerDay) + '" Water level went up (water being added), retest';
+        else text = (r.totalIn > 0 ? '-' : '') + K.fmtIn(r.totalIn) + '" ' + (r.isLeak ? 'Leaking!' : 'Within normal evaporation range');
+        rows.push({ index: x.index, line: title + ': ' + text });
+      });
+    });
+    return rows.sort((p, q) => p.index - q.index).map((r) => r.line);
+  }
+
   function scanBlocks(test, settings) {
     const blocks = [];
-    K.analyzeAll(test, settings).forEach(({ body, a }) => {
-      const name = bodyName(test, body.id);
+    const multi = isMulti(test, settings);
+    K.analyzeAll(test, settings).forEach(({ a }) => {
       a.valid.forEach((x) => {
         const s = x.scan;
-        let title;
-        if (s.purpose === 'isolation') {
-          title = (s.isolated || 'A line') + ' closed off';
-        } else {
-          title = (C.plain.scanTitles[C.conditionOf(s).id] || '{body}').replace('{body}', name);
-        }
+        const title = scanTitle(test, s, multi);
         const r = x.result;
         let points;
         const rd = Array.isArray(s.readings) && s.readings.length >= 3 ? s.readings : null;
@@ -248,5 +276,5 @@
     return blocks.sort((p, q) => p.index - q.index);
   }
 
-  LV.story = { pumpLabel, bodyName, signedIn, scanBlocks, settingLabel, scanName, baselineRows, stepRows, stepText, headline, pattern, amount, plain };
+  LV.story = { pumpLabel, bodyName, signedIn, scanBlocks, scanTitle, copyLines, settingLabel, scanName, baselineRows, stepRows, stepText, headline, pattern, amount, plain };
 })();

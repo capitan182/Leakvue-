@@ -100,6 +100,14 @@
         return rate;
       }
     }
+    // Typed in as inches a day (the LeakVue app's ~24 hr number; owner, 29 Nov 2026: everything is per day).
+    const perDay = num(scan.perDay);
+    if (perDay != null) {
+      const rate = scan.direction === 'up' ? -Math.abs(perDay) : Math.abs(perDay);
+      const mins = num(scan.durationMin) > 0 ? num(scan.durationMin) : 15;
+      return { inPerDay: rate, dropIn: (rate / 1440) * mins, durationMin: mins, source: 'manual', fit: null };
+    }
+    // Older scans: the drop over the scan, typed in.
     let drop = num(scan.dropIn);
     const dur = num(scan.durationMin);
     if (drop == null || !dur || dur <= 0) return null;

@@ -19,6 +19,11 @@
       if (!s.condition) scan.condition = s.pump === 'off' ? 'off' : 'on'; // older scans: pump on/off only
       scan.pump = C.conditionOf(scan).pump; // keeps the pump ON vs OFF math in step with the setting
       scan.bodyId = K.bodyIdOf(scan, t);
+      // Typed-in scans used to store the drop over the scan; everything is inches a day now.
+      if ((scan.perDay === '' || scan.perDay == null) && K.num(scan.dropIn) != null && K.num(scan.durationMin) > 0) {
+        scan.perDay = String(Math.round((Math.abs(K.num(scan.dropIn)) / K.num(scan.durationMin)) * 1440 * 1000) / 1000);
+        scan.dropIn = '';
+      }
       return scan;
     });
     return t;
@@ -170,16 +175,15 @@
     function resultLine(s) {
       const a = analysisFor(s);
       const r = K.scanResult(s, { gpi: a.gpi, evap: a.evap, margin: a.margin });
-      if (!r) return html`<span class="muted">Enter the water drop when the scan finishes.</span>`;
+      if (!r) return html`<span class="muted">Enter the inches a day when the scan finishes.</span>`;
       if (r.rising) {
-        return html`<span class="tone-warn"><strong>Water level went up</strong>, so water was being added (auto-fill, hose, rain or
-          spillover from a spa or waterfall). This scan is left out of the results. Stop the water and scan again.</span>`;
+        return html`<span class="tone-warn"><strong>+${K.fmtIn(-r.inPerDay)}″ a day: the water went up</strong>, so water was being added
+          (auto-fill, hose, rain or spillover). This scan is left out. Stop the water and scan again.</span>`;
       }
-      const total = r.totalGal != null ? html` · about <strong>${K.fmtGal(r.totalGal)} gal/day</strong> total` : '';
-      const leak = r.isLeak
-        ? html`<span class="tone-danger"><strong>${r.leakGal != null ? K.fmtGal(r.leakGal) + ' gal/day' : K.fmtIn(r.leakIn) + ' in/day'}</strong> more than normal evaporation</span>`
-        : html`<span class="tone-ok">within normal evaporation</span>`;
-      return html`<strong>${K.fmtIn(r.totalIn)} in/day</strong>${total} → ${leak}`;
+      const gal = r.totalGal != null ? html` <span class="muted">(about ${K.fmtGal(r.totalGal)} gallons a day)</span>` : '';
+      return r.isLeak
+        ? html`<span class="tone-danger"><strong>${S.signedIn(r.totalIn)} a day · Leaking</strong></span>${gal}`
+        : html`<span class="tone-ok"><strong>${S.signedIn(r.totalIn)} a day</strong> · Within normal evaporation range</span>${gal}`;
     }
 
     function timerTpl(s) {
@@ -258,7 +262,7 @@
             ? 'Left out ' + parts + ' (wind or a bump). The rate comes from the calm ' + calmTime + '.'
             : 'Too much of the scan was disturbed (' + parts + '): only ' + calmTime + ' calm. Rescan when it’s calmer.';
         }
-        case 'bounce': return 'Readings bounced about ±' + x.value.toFixed(4) + '″: wind, waves, pump vibration or a bump.';
+        case 'bounce': return 'The readings bounced: wind, waves, pump vibration or a bump.';
         case 'jump': return 'Sudden jump at ' + mmss(x.at) + (x.count > 1 ? ' (' + x.count + ' jumps)' : '') + ': the canister may have been bumped or the float caught.';
         case 'settling': return 'The start didn’t match the rest: the canister was still catching up. Wait for the green light before pressing Test.';
         case 'rate': return 'The rate changed during the scan (' + K.fmtIn(q.thirds[0]) + ' → ' + K.fmtIn(q.thirds[2]) + ' in/day): air in the tube or the sun warming it can do this.';
@@ -292,7 +296,7 @@
           ? html`<br><span class="small">Using every reading, including wind and bumps.</span> <button type="button" class="btn-link small" data-act="use-calm" data-id="${s.id}">Leave them out</button>`
           : html`<br><span class="small">Wind or a bump left out (shaded on the graph).</span> <button type="button" class="btn-link small" data-act="use-all" data-id="${s.id}">Use every reading</button>`)
         : '';
-      return html`Dropped <strong>${K.fmtIn(rate.dropIn, 4)} in</strong> over ${LV.charts.mmss(rate.durationMin * 60)} (${plural(s.readings.length, 'reading')})${pm} <button type="button" class="btn-link small" data-act="clear-readings" data-id="${s.id}">Clear readings</button>${toggle}`;
+      return html`<strong>${S.signedIn(rate.inPerDay)} a day</strong> <span class="muted">(measured over ${LV.charts.mmss(rate.durationMin * 60)})</span>${pm} <button type="button" class="btn-link small" data-act="clear-readings" data-id="${s.id}">Clear readings</button>${toggle}`;
     }
 
     /* ---------- early stop: is the answer already certain? ---------- */
@@ -353,7 +357,7 @@
                     <label><input type="radio" name="dir-${s.id}" value="up" data-field="scans.${i}.direction" ${s.direction === 'up' ? 'checked' : ''}><span>Up</span></label>
                   </div>
                 </div>
-                ${f('How much (inches)', 'scans.' + i + '.dropIn', { inputmode: 'decimal', placeholder: 'e.g. 0.0115', hint: 'Up means water was being added: that scan is left out.' })}`}
+                ${f('Inches a day', 'scans.' + i + '.perDay', { inputmode: 'decimal', placeholder: 'e.g. 0.14', hint: 'The ~24 hr number from the LeakVue app. Up means water was being added: that scan is left out.' })}`}
             </div>
             <div class="scan-foot">
               <p class="scan-result" data-role="result">${resultLine(s)}</p>
@@ -418,8 +422,8 @@
         </div>
         <span class="save-state" data-role="save" data-state="saved" aria-live="polite">Saved</span>
         <a class="btn btn-primary" href="#/test/${t.id}/report">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 3h7l5 5v13H7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M14 3v5h5M10 13h6M10 17h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-          <span>Report</span>
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 19h16M6 15l4-5 3 3 5-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Graphs</span>
         </a>
       </div>
 
@@ -471,21 +475,8 @@
       </section>
 
       <section class="card">
-        <h2>Results</h2>
-        <div data-role="results">${resultsTpl()}</div>
-        <div class="grid">
-          ${f('Diagnosis shown on the report', 'diagnosis', { type: 'select', options: C.diagnosisOptions, blankLabel: false, full: true })}
-        </div>
-      </section>
-
-      <section class="card">
-        <h2>Message to the homeowner</h2>
-        ${f('Shown on the report under “Next steps”', 'message', { type: 'textarea', full: true, rows: 4, placeholder: 'e.g. We plugged the return lines and the loss stopped, so the leak is in the return plumbing. Next we will pressure test each return line to pinpoint it.' })}
-      </section>
-
-      <section class="card">
         <h2>Internal notes</h2>
-        ${f('For you and the office (not on the report)', 'notes', { type: 'textarea', full: true, rows: 3 })}
+        ${f('For you and the office', 'notes', { type: 'textarea', full: true, rows: 3 })}
       </section>
 
       <section class="card danger-zone">
@@ -504,7 +495,8 @@
       tickTimers();
     }
     function renderResults() {
-      $('[data-role="results"]', root).innerHTML = resultsTpl();
+      const el = $('[data-role="results"]', root); // the Results box was removed (owner, 29 Nov 2026)
+      if (el) el.innerHTML = resultsTpl();
     }
     const renderResultsSoon = debounce(renderResults, 150);
     function updateResultLines() {
@@ -534,8 +526,8 @@
             touch();
             chime();
             const idx = t.scans.indexOf(s) + 1;
-            toast('Scan ' + idx + ' is done. Enter the water drop.');
-            const input = $('[data-scan="' + s.id + '"] [data-field$=".dropIn"]', root);
+            toast('Scan ' + idx + ' is done. Enter the inches a day.');
+            const input = $('[data-scan="' + s.id + '"] [data-field$=".perDay"]', root);
             if (input) input.focus();
           } else {
             anyRunning = true;
@@ -617,7 +609,7 @@
         const last = $$('.scan', root).pop();
         if (last) {
           last.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          const focus = $(purpose === 'isolation' ? '[data-field$=".isolated"]' : '[data-field$=".dropIn"]', last);
+          const focus = $(purpose === 'isolation' ? '[data-field$=".isolated"]' : '[data-field$=".perDay"]', last);
           if (focus) focus.focus({ preventScroll: true });
         }
       } else if (act === 'add-body') {
