@@ -177,8 +177,10 @@
       const r = K.scanResult(s, { gpi: a.gpi, evap: a.evap, margin: a.margin });
       if (!r) return html`<span class="muted">${R.connected() ? 'Ready: tap ' + (R.direct() ? 'Start scan' : 'Record from LeakVue') + '.' : 'Connect the LeakVue above, then start this scan.'}</span>`;
       if (r.rising) {
-        return html`<span class="tone-warn"><strong>+${K.fmtIn(-r.inPerDay)}″ a day: the water went up</strong>, so water was being added
-          (auto-fill, hose, rain or spillover). This scan is left out. Stop the water and scan again.</span>`;
+        return html`<span class="tone-warn"><strong>+${K.fmtIn(-r.inPerDay)}″ a day: the water went up</strong>. This scan is left out.
+          Most often the canister wasn't settled yet (the float was still coming up after it went in the water):
+          wait for the green Settled light, then scan again. If it was settled, something is adding water
+          (auto-fill, hose, rain or spillover): stop it and scan again.</span>`;
       }
       const gal = r.totalGal != null ? html` <span class="muted">(about ${K.fmtGal(r.totalGal)} gallons a day)</span>` : '';
       return r.isLeak
@@ -311,7 +313,7 @@
       switch (v.state) {
         case 'leak': return html`<span class="verdict verdict-in"><strong>Answer is in: leaking, ${amount}.</strong> ${stopHint(other)}</span>`;
         case 'normal': return html`<span class="verdict verdict-in"><strong>Answer is in: not leaking, ${amount}</strong> (within evaporation). ${stopHint(other)}</span>`;
-        case 'rising': return html`<span class="verdict verdict-warn"><strong>The water is going up</strong> (${amount}): something is adding water. Find it, then rescan.</span>`;
+        case 'rising': return html`<span class="verdict verdict-warn"><strong>The water is going up</strong> (${amount}). If the canister just went in, the float is still coming up: wait for the green Settled light and rescan. Otherwise something is adding water: find it, then rescan.</span>`;
         case 'disturbed': return html`<span class="verdict verdict-wait">Wind or a bump: waiting for calm readings.</span>`;
         case 'changing': return html`<span class="verdict verdict-wait">The rate is still changing: keep going.${amount ? ' So far ' + amount + '.' : ''}</span>`;
         case 'close': return html`<span class="verdict verdict-wait">Close to the evaporation line (${amount}): let it run the full time.</span>`;
