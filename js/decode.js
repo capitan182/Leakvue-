@@ -130,33 +130,40 @@
   }
 
   /* --- LeakVue 2 reading frames (Dialog DSPS "data from device", …cb8) ---
-   * Worked out from a real capture (26 Nov 2026, confirmed against the official app's own graph):
-   *   bytes 0-3  the laser level, a big-endian value (the device's app calls the unit "px").
-   *              Higher = higher on the official app's graph. In normal still use byte 0 sits at 0x84.
+   *   bytes 0-3  the laser level as a 4-byte FLOAT in the old Microsoft/DSP layout, not IEEE:
+   *                byte 0      exponent (bias 129, so 0x87 = 2^6)
+   *                byte 1 bit 7 sign (always 0 so far)
+   *                the other 23 bits the fraction, with a hidden leading 1
+   *              value = (1 + fraction / 2^23) × 2^(byte0 − 129). Higher = more water.
    *   byte 4     a packet counter, +1 per reading (wraps 255→0), to catch dropped readings.
    *   ff 7f ff ff <ctr>  the sensor's "no reading / lost the target" error.
-   * ~5 readings a second. The exact px→inch scale still needs a calibration capture; a leak test
-   * only cares about the change over time, where the big constant offset cancels out. */
+   * ~4.77 readings a second during a test; 4-byte frames (no counter) on the ALD sensor screen.
+   * Why a float (3 Dec 2026): across 11,000+ readings byte 1's top bit was never set, and when the level
+   * crossed from byte 0 = 0x87 to 0x86 the old whole-number reading jumped ~0.056 in. The ALD app's own
+   * live Delta on the 26 Nov recording matches the float at that crossing (867f8f2e, to 0.00001 in) and
+   * the whole-number reading is off by 0.056 in; within one exponent the two are the same, which is why
+   * every earlier calibration (all inside 0x87) still holds. */
   const LEAKVUE_DATA_UUID = '0783b03e-8535-b5a0-7140-a304d2495cb8';
   /* Units (see CLAUDE.md):
    * - The ALD app's "px" → inches: 1 px = 0.02113 in. Seven History Details screens (in, gal, px, length)
    *   agree on this once their px figure is scaled by scanLength/15 min: three full 15:00 scans give
    *   0.021133 exactly, the shorter ones 0.02109–0.02113 (display rounding). See aldInchesPerDay().
-   * - Their px = raw / (3 × 2^20). Settled 27 Nov 2026 from the owner's recording of the ALD Sensor
-   *   Details screen: its live Delta (inches) = (raw - raw at Clear) / 2^24 × 0.1127 for 14 readings in
-   *   a row, exact to the 5 decimals shown, and 0.1127 = 0.02113 × 16/3. The two calibrations (History
-   *   screens and live Delta) agree. Still water reads ~705.7 px; the bench float span was ~21.8 px
-   *   (≈ 0.46 in). */
-  const LEAKVUE_PX_SCALE = 3 * 1048576;
+   * - px = value / 24. Settled 27 Nov 2026 from the owner's recording of the ALD Sensor Details screen:
+   *   its live Delta (inches) matched 14 readings in a row (all with byte 0 = 0x87) to the 5 decimals
+   *   shown, at 1 px per 3 × 2^20 steps of the 32-bit number = value / 24. Still water on the pools so
+   *   far reads value ~69 (px ~2.9). */
+  const LEAKVUE_VALUE_PER_PX = 24;
   const LEAKVUE_IN_PER_PX = 0.02113;
   function leakvue(bytes) {
     // 5 bytes during a test; 4 bytes (no counter, then a 1-byte 01) on the ALD Sensor Details screen.
     // Other lengths aren't levels: the 1-byte status, the Align picture, the "V2.0.5" version text.
     if (!bytes || (bytes.length !== 4 && bytes.length !== 5)) return null;
     const counter = bytes.length >= 5 ? bytes[4] : null;
-    if (bytes[0] === 0xff && bytes[1] === 0x7f) return { counter, error: true, raw: null, px: null, status: bytes[0] };
-    const raw = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0; // 32-bit big-endian, unsigned
-    return { counter, error: false, raw, px: raw / LEAKVUE_PX_SCALE, status: bytes[0] };
+    if (bytes[0] === 0xff && bytes[1] === 0x7f) return { counter, error: true, raw: null, value: null, px: null, status: bytes[0] };
+    const raw = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0; // the 4 bytes as one number, for logs
+    const fraction = ((bytes[1] & 0x7f) << 16) | (bytes[2] << 8) | bytes[3];
+    const value = bytes[0] === 0 ? 0 : (bytes[1] & 0x80 ? -1 : 1) * (1 + fraction / 8388608) * Math.pow(2, bytes[0] - 129);
+    return { counter, error: false, raw, value, px: value / LEAKVUE_VALUE_PER_PX, status: bytes[0] };
   }
   /**
    * The ALD app's "~24hr" inches from the px figure on its History Details screen. Their px figure is
@@ -206,7 +213,7 @@
 
   const api = {
     hexToBytes, bytesToHex, ascii, looksLikeText, trials, trialsLine, normUuid, shortUuid, uuidName, fmtFloat, isFirmwareService,
-    leakvue, leakvue1, LEAKVUE1_DATA_UUID, LEAKVUE1_IN_PER_UNIT, LEAKVUE1_UNITS_PER_INCH, leakvueGap, aldInchesPerDay, LEAKVUE_DATA_UUID, LEAKVUE_PX_SCALE, LEAKVUE_IN_PER_PX,
+    leakvue, leakvue1, LEAKVUE1_DATA_UUID, LEAKVUE1_IN_PER_UNIT, LEAKVUE1_UNITS_PER_INCH, leakvueGap, aldInchesPerDay, LEAKVUE_DATA_UUID, LEAKVUE_VALUE_PER_PX, LEAKVUE_IN_PER_PX,
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

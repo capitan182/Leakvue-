@@ -513,10 +513,11 @@
         ch.lastCounter = d.counter;
         if (d.error) ch.errs = (ch.errs || 0) + 1;
         if (!d.error) {
-          ch.level = d.raw;
-          if (ch.lbase == null) ch.lbase = d.raw; // first reading = the zero we measure change from
-          if (ch.lmin == null || d.raw < ch.lmin) ch.lmin = d.raw;
-          if (ch.lmax == null || d.raw > ch.lmax) ch.lmax = d.raw;
+          ch.level = d.level;
+          ch.rawText = d.raw;
+          if (ch.lbase == null) ch.lbase = d.level; // first reading = the zero we measure change from
+          if (ch.lmin == null || d.level < ch.lmin) ch.lmin = d.level;
+          if (ch.lmax == null || d.level > ch.lmax) ch.lmax = d.level;
         }
         hint = d.error ? '  level=OUT-OF-ZONE' : '  level=' + d.raw + ' ' + d.unitText + (d.counter == null ? '' : ' packet=' + d.counter);
       }
@@ -833,25 +834,25 @@
       if (ch.decoded.error) return '  [LeakVue out of zone]';
       if (ch.level == null) return '';
       const since = c.connectedAt ? ' t+' + ((Date.now() - c.connectedAt) / 1000).toFixed(1) + 's' : '';
-      return '  [LeakVue ' + ch.model + ' raw=' + ch.level + ' ' + (ch.decoded.unitText || '') +
+      return '  [LeakVue ' + ch.model + ' raw=' + ch.rawText + ' ' + (ch.decoded.unitText || '') +
         (ch.decoded.counter == null ? '' : ' packet=' + ch.decoded.counter) + since + ']';
     }
     return '';
   }
   /**
-   * One reading in a shape both models share: { counter, error, raw, unitText, inPerUnit }.
-   * raw is what we zero and compare; inPerUnit turns a change in raw into inches.
+   * One reading in a shape both models share: { counter, error, raw, level, unitText, inPerUnit }.
+   * raw is what the log shows; level is what we zero and compare; inPerUnit turns a change in level into inches.
    */
   function readingOf(ch, bytes) {
     if (ch.model === 1) {
       const d = D.leakvue1(bytes);
       if (!d) return null;
-      return { counter: d.counter, error: d.error, raw: d.value, unitText: d.error ? '' : d.value.toFixed(3) + ' units', inPerUnit: D.LEAKVUE1_IN_PER_UNIT };
+      return { counter: d.counter, error: d.error, raw: d.value, level: d.value, unitText: d.error ? '' : d.value.toFixed(3) + ' units', inPerUnit: D.LEAKVUE1_IN_PER_UNIT };
     }
     const d = D.leakvue(bytes);
     if (!d) return null;
-    return { counter: d.counter, error: d.error, raw: d.raw, unitText: d.error ? '' : d.px.toFixed(5) + ' px',
-      inPerUnit: D.LEAKVUE_IN_PER_PX / D.LEAKVUE_PX_SCALE };
+    return { counter: d.counter, error: d.error, raw: d.raw, level: d.px, unitText: d.error ? '' : d.px.toFixed(6) + ' px',
+      inPerUnit: D.LEAKVUE_IN_PER_PX };
   }
   function fmtIn(inches) {
     return (inches >= 0 ? '+' : '−') + Math.abs(inches).toFixed(4) + ' in';
@@ -1003,7 +1004,7 @@
           const ch = c && c.chars.get(btn.dataset.key);
           if (ch && ch.level != null) {
             ch.lbase = ch.level; ch.lmin = ch.level; ch.lmax = ch.level;
-            log('ZERO', ch.alias + ' zeroed at raw ' + ch.level);
+            log('ZERO', ch.alias + ' zeroed at raw ' + ch.rawText + ' (' + (ch.decoded.unitText || '') + ')');
             mark('conn');
           }
         }

@@ -105,10 +105,15 @@ assert.strictEqual(D.leakvueGap(0xfe, 0x01), 3);
 
 console.log('leakvue frame tests passed');
 
-// px = raw / (3 × 2^20), the ALD app's unit
-assert.strictEqual(D.leakvue([0x84, 0x00, 0x00, 0x00, 0x01]).px, 704);
+// The level is a float: byte 0 the exponent (bias 129), byte 1's top bit the sign, 23 bits of fraction
+// with a hidden 1. px = value / 24, the ALD app's unit.
+assert.strictEqual(D.leakvue([0x84, 0x00, 0x00, 0x00, 0x01]).value, 8);
+assert.strictEqual(D.leakvue([0x87, 0x40, 0x00, 0x00, 0x01]).value, 96);
+assert.strictEqual(D.leakvue([0x87, 0x00, 0x00, 0x00, 0x01]).px, 64 / 24);
 const close = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
-close(D.leakvue([0x84, 0x53, 0x8d, 0x9d, 0x86]).px, 132.32638 * 16 / 3, 1e-4, 'still-water px');
+close(D.leakvue([0x86, 0x7f, 0xff, 0xff]).value, D.leakvue([0x87, 0x00, 0x00, 0x00]).value, 1e-5, 'no jump where byte 0 changes');
+// Inside one exponent it is the same as the old whole-number reading at 3 × 2^20 per px.
+close(D.leakvue([0x87, 0x28, 0x1b, 0x65]).px - D.leakvue([0x87, 0x1f, 0x5b, 0x0c]).px, (0x87281b65 - 0x871f5b0c) / (3 * 1048576), 1e-12, 'same scale in 0x87');
 // The ALD Sensor Details Delta (27 Nov 2026 23:40 recording): after Clear at raw 0x871f5b0c, each Delta
 // equals (raw - that) in inches to the 5 decimals shown.
 {
@@ -120,6 +125,12 @@ close(D.leakvue([0x84, 0x53, 0x8d, 0x9d, 0x86]).px, 132.32638 * 16 / 3, 1e-4, 's
     ['8716b75e', -0.00380], ['8712bdee', -0.00555], ['870dc20c', -0.00774], ['871308a8', -0.00542], ['87088fb1', -0.01003]]) {
     close(inches(hex) - zero, delta, 0.00001, 'ALD Delta at ' + hex);
   }
+  // After those 14 the ALD Delta is (latest - the reading 15 back), a sliding window. Reading 20 crossed
+  // into byte 0 = 0x86: the ALD app showed -0.01234 (reference 871bd28c), which the float gives and the
+  // old whole-number reading (-0.069) does not. Reading 21 (back in 0x87): -0.01363, reference 871fae23.
+  close(inches('867f8f2e') - inches('871bd28c'), -0.01234, 0.000015, 'ALD Delta across the 0x87/0x86 line');
+  close(inches('8700b4d1') - inches('871fae23'), -0.01363, 0.00001, 'ALD Delta, reading 21');
+  close(inches('870acd45') - inches('87281b65'), -0.01289, 0.000015, 'ALD Delta, reading 15');
 }
 assert.strictEqual(D.leakvue([0xff, 0x7f, 0xff, 0xff, 0x1c]).px, null);
 close(1 * D.LEAKVUE_IN_PER_PX, 0.02113, 1e-9, 'in per px');
