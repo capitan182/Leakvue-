@@ -137,15 +137,11 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   q = C.scanQuality(make(900, (t) => leak(1)(t) + rnd() * 0.006));
   assert.ok(q.issues.some((x) => x.code === 'bounce' && x.level === 'poor'), 'bouncy: ' + codes(q));
 
-  // a bump at 5:00 is left out (calm parts), reported once, and the rest grades fine
+  // a bump at 5:00 that leaves the level moved is NOT smoothed over (a real windy pool drifts up and
+  // back just like that): it's reported as a jump, so the tech can rescan
   q = C.scanQuality(make(900, (t) => leak(1)(t) + (t > 300 ? -0.003 : 0)));
-  const cq = q.issues.find((x) => x.code === 'calm');
-  assert.ok(cq && cq.level === 'info' && cq.excluded.length === 1 && Math.abs(cq.excluded[0][0] - 300) < 10, 'bump left out: ' + JSON.stringify(cq));
-  assert.strictEqual(q.grade, 'good', 'after leaving the bump out: ' + codes(q));
-  // …and with every reading used, it's a jump again
-  q = C.scanQuality(make(900, (t) => leak(1)(t) + (t > 300 ? -0.003 : 0)), { useAll: true });
   const j = q.issues.find((x) => x.code === 'jump');
-  assert.ok(j && Math.abs(j.at - 300) < 3 && j.count === 1, 'bump at 5:00: ' + JSON.stringify(j));
+  assert.ok(j && j.at >= 295 && j.at <= 340 && j.count === 1, 'bump at 5:00: ' + JSON.stringify(j));
   assert.strictEqual(q.grade, 'poor');
   assert.ok(!q.issues.some((x) => x.code === 'bounce'), 'a bump is not bounce');
 
@@ -190,13 +186,20 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   close(C.fitLine(clock).slope, -1 / 86400, 1e-12, 'fit with big numbers');
   console.log('steadiness tests passed');
 
-  // Calm parts: a gust (40 s of sloshing) that leaves the level 0.0015 in higher
-  const gust = make(900, (t) => leak(1)(t) + rnd() * 4e-5 + (t > 360 && t < 400 ? 0.003 * Math.sin(t * 1.3) : 0) + (t > 380 ? 0.0015 : 0));
+  // Calm parts: a gust (40 s of sloshing, 0.003 in each way, lopsided so it drags the plain fit)
+  const gust = make(900, (t) => leak(1)(t) + rnd() * 4e-5 + (t > 760 && t < 800 ? 0.003 * Math.sin(t * 1.3) + 0.004 : 0));
   let r = C.scanRate({ readings: gust });
   close(r.inPerDay, 1, 0.01, 'gust: calm-parts rate');
-  assert.ok(r.calm && r.calm.excluded.length === 1 && r.calm.excluded[0][0] < 361 && r.calm.excluded[0][1] > 399, 'gust stretch left out ' + JSON.stringify(r.calm && r.calm.excluded));
+  assert.ok(r.calm && r.calm.excluded.length === 1 && r.calm.excluded[0][0] < 761 && r.calm.excluded[0][1] > 799, 'gust stretch left out ' + JSON.stringify(r.calm && r.calm.excluded));
   assert.ok(r.calm.enough);
-  assert.ok(Math.abs(C.scanRate({ readings: gust, useAll: true }).inPerDay - 1) > 0.15, 'all readings: the step spoils the rate');
+  assert.ok(Math.abs(C.scanRate({ readings: gust, useAll: true }).inPerDay - 1) > 0.05, 'all readings: the gust spoils the rate');
+  // Wind piling water up (field scan, 3 Dec 2026): on a pool that isn't losing water, the level rises
+  // ~1.5 mil over 30 s and drifts back down over 5 minutes. That must not read as a leak.
+  for (const at0 of [210, 400, 600]) {
+    const pile = make(900, (t) => rnd() * 4e-5 + (t > at0 ? 0.0015 * Math.min(1, (t - at0) / 30) * Math.exp(-Math.max(0, t - at0 - 30) / 120) : 0));
+    const rr = C.scanRate({ readings: pile });
+    assert.ok(Math.abs(rr.inPerDay) < 0.15, 'wind pile-up at ' + at0 + ' s is not a leak: ' + rr.inPerDay);
+  }
   // nothing disturbed: ordinary fit, no calm parts
   r = C.scanRate({ readings: make(900, (t) => leak(1)(t) + rnd() * 4e-5) });
   assert.strictEqual(r.calm, null);

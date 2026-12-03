@@ -456,17 +456,18 @@
   }
 
   /* ---------- Calm parts: measure around a gust or a bump instead of redoing the scan ----------
-   * A gust tilts and sloshes the pool and pushes on the canister; a bump knocks the float. Both show
-   * as 2-second medians that rock against their neighbours or step away from the trend. We leave those
-   * stretches out (plus some settling time after), and fit ONE rate across the calm stretches with a
-   * separate starting level for each, so a step a gust leaves behind isn't counted as water lost.
-   * A leak doesn't change speed in 15 minutes, so the calm stretches share one slope. */
+   * A gust sloshes the pool and rocks the float: 2-second medians that rock against their neighbours.
+   * We leave those stretches out (plus some settling time after) and fit ONE straight line through the
+   * calm readings that are left.
+   * Level steps are NOT taken out (changed 3 Dec 2026). On real windy pools the level drifts up and back
+   * down by a mil or two over minutes (wind piling water up), and treating each rise as a "step" while
+   * keeping the slow fall afterwards turned a not-leaking pool (ALD 0.00 in/day) into -0.38 in/day.
+   * A step that stays (a bumped canister) is reported by scanQuality as a jump instead, so the tech
+   * can rescan. */
   const CALM = {
     swayFloor: 0.0004,  // in; a 2-s median this far from its neighbours is disturbed…
     swayTimes: 6,       // …or this many times the scan's own typical sway (≈ 4 standard deviations)
-    stepSigmas: 5,      // a step between 2-s medians beyond this many of the scan's own typical steps
     swayCap: 0.0012,    // …but rocking past this always counts, even if it lasts most of the scan
-    stepCap: 0.003,
     padBefore: 4,       // seconds left out before a disturbance…
     padAfter: 30,       // …and after it, while the pool and canister calm down
     minSegSec: 30,      // calm stretches shorter than this aren't used
@@ -498,14 +499,10 @@
     const lim = Math.max(CALM.swayFloor, Math.min(CALM.swayCap, CALM.swayTimes * median(sway)));
     // A real gust lasts several seconds: count rocking only when a neighbouring window rocks too.
     // A step only counts if the level stays moved (3 windows after vs 3 before), so one spike can't.
-    const d = bins.map((b) => b[1] - fit0.slope * b[0]);
-    const steps = d.map((v, i) => (i ? v - d[i - 1] : 0));
-    const stepLim = Math.max(QUALITY.jumpIn, Math.min(CALM.stepCap, CALM.stepSigmas * 1.4826 * median(steps.slice(1).map(Math.abs))));
     const bad = [];
     bins.forEach((b, i) => {
       const rocking = sway[i] > lim && ((i > 0 && sway[i - 1] > lim / 2) || (i + 1 < bins.length && sway[i + 1] > lim / 2));
-      const stays = i >= 3 && i + 3 <= bins.length && Math.abs(median(d.slice(i, i + 3)) - median(d.slice(i - 3, i))) > stepLim;
-      if (rocking || stays) bad.push(b[0]);
+      if (rocking) bad.push(b[0]);
     });
     if (!bad.length) return plain;
 
@@ -525,37 +522,24 @@
       if (to - from >= CALM.minSegSec) segs.push({ t0: from, t1: to });
       from = z;
     }
-    // One slope, a level per stretch
-    let sxx = 0, sxy = 0;
-    const parts = [];
-    for (const s of segs) {
-      const pts = readings.filter((p) => p[0] >= s.t0 && p[0] <= s.t1);
-      if (pts.length < 5) continue;
-      const mt = pts.reduce((a, p) => a + p[0], 0) / pts.length, my = pts.reduce((a, p) => a + p[1], 0) / pts.length;
-      for (const p of pts) { sxx += (p[0] - mt) * (p[0] - mt); sxy += (p[0] - mt) * (p[1] - my); }
-      parts.push(Object.assign(s, { mt, my }));
-    }
+    // One straight line through every calm reading (one slope, one level)
+    const parts = segs.filter((s) => readings.filter((p) => p[0] >= s.t0 && p[0] <= s.t1).length >= 5);
+    const calmPts = readings.filter((p) => parts.some((s) => p[0] >= s.t0 && p[0] <= s.t1));
     const calmSec = parts.reduce((a, s) => a + (s.t1 - s.t0), 0);
     const enough = calmSec >= Math.min(CALM.minCalmSec, 0.6 * span) && calmSec >= CALM.minShare * span;
-    if (!parts.length || !sxx) return Object.assign({}, plain, { applied: true, excluded, calmSec: 0, share: 0, enough: false, segments: [] });
-    const slope = sxy / sxx;
+    const fit = calmPts.length >= 3 ? fitLine(calmPts) : null;
+    if (!parts.length || !fit) return Object.assign({}, plain, { applied: true, excluded, calmSec: 0, share: 0, enough: false, segments: [] });
     return {
-      applied: true, slope, excluded,
-      segments: parts.map((s) => ({ t0: s.t0, t1: s.t1, intercept: s.my - slope * s.mt })),
+      applied: true, slope: fit.slope, excluded,
+      segments: parts.map((s) => ({ t0: s.t0, t1: s.t1, intercept: fit.intercept })),
       calmSec, spanSec: span, share: calmSec / span, enough,
     };
   }
 
-  /** Readings in the calm stretches with each stretch's level lined up with the first (steps taken out). */
+  /** The readings in the calm stretches (the gusts left out), as measured. */
   function calmReadings(readings, cp) {
     if (!cp || !cp.applied || !cp.segments.length) return readings;
-    const base = cp.segments[0].intercept;
-    const out = [];
-    for (const s of cp.segments) {
-      const shift = s.intercept - base;
-      for (const p of readings) if (p[0] >= s.t0 && p[0] <= s.t1) out.push([p[0], p[1] - shift]);
-    }
-    return out;
+    return readings.filter((p) => cp.segments.some((s) => p[0] >= s.t0 && p[0] <= s.t1));
   }
 
   /**
