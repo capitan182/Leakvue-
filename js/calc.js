@@ -125,7 +125,9 @@
     const leakIn = Math.max(0, total - ctx.evap);
     const g = (inch) => (ctx.gpi == null ? null : inch * ctx.gpi);
     return Object.assign({}, rate, {
-      rising: rate.inPerDay < 0,
+      // Rising only when clearly so: the whole ± range above the start. A small rise inside the ± (wind
+      // piling water up on a short scan) reads as 0.00, within normal evaporation.
+      rising: rate.inPerDay < 0 && (rate.plusMinus == null || rate.inPerDay + rate.plusMinus < 0),
       totalIn: total,
       evapIn,
       leakIn,
@@ -473,7 +475,8 @@
     minSegSec: 30,      // calm stretches shorter than this aren't used
     minShare: 0.5,      // at least half the scan must be calm…
     minCalmSec: 240,    // …and at least 4 minutes of it (or 60% of a shorter scan)
-    blockSec: 10,       // residuals averaged in 10-s blocks for the ± (slow rocking isn't independent)
+    blockSec: 60,       // residuals averaged in 60-s blocks for the ± (wind moves the level over minutes)
+    spread: 3,          // ± = 3 standard errors (2, plus half again for few blocks and wind)
   };
 
   /**
@@ -565,25 +568,26 @@
         blocks.push([t, r, k]);
       });
     });
-    const dof = blocks.length - cp.segments.length - 1;
+    // One line through all the calm stretches: two numbers fitted (slope and level).
+    const dof = blocks.length - 2;
     if (dof < 3) return { rate: -cp.slope * 86400, plusMinus: null, calm: cp };
-    let sxx = 0;
-    cp.segments.forEach((s, k) => {
-      const bs = blocks.filter((b) => b[2] === k);
-      const mt = bs.reduce((a, b) => a + b[0], 0) / (bs.length || 1);
-      bs.forEach((b) => { sxx += (b[0] - mt) * (b[0] - mt); });
-    });
+    const mt = blocks.reduce((a, b) => a + b[0], 0) / blocks.length;
+    const sxx = blocks.reduce((a, b) => a + (b[0] - mt) * (b[0] - mt), 0);
     const s2 = blocks.reduce((a, b) => a + b[1] * b[1], 0) / dof;
     const se = Math.sqrt(s2 / sxx);
-    return { rate: -cp.slope * 86400, plusMinus: 2 * se * 86400, calm: cp };
+    return { rate: -cp.slope * 86400, plusMinus: CALM.spread * se * 86400, calm: cp };
   }
 
   /* ---------- Early stop: end the scan once the answer is certain ----------
    * opts.threshold = the loss (in/day) above which it's a leak: evaporation + margin, as in scanResult.
-   * Certain = at least opts.minSec (4 min) in, enough calm readings, the rate not changing, the ± small
-   * (0.05 in/day or 10% of the rate), and the whole ± range on one side of the line (or clearly rising).
+   * Certain = at least opts.minSec (4 min) in, enough calm readings, the rate not changing, and the
+   * whole ± range on one side of the line (or clearly rising). It answers leaking / not leaking as soon
+   * as that's sure; it doesn't wait to pin the number down (owner, 3 Dec 2026: faster scans are the goal).
+   * Tuned on the 3 Dec 2026 windy field scans: with 60-s blocks and ±3 SE every call was right and the
+   * ALD number was inside the ±, called at 3–8 min instead of 10–15. Earlier (10-s blocks, 2 SE) one
+   * of them would have been called "normal" at 3:00 on a 0.79 in/day leak.
    * { state: 'wait'|'disturbed'|'changing'|'close'|'leak'|'normal'|'rising', rate, plusMinus, wait } */
-  const EARLY = { minSec: 240, precision: 0.05, precisionShare: 0.1 };
+  const EARLY = { minSec: 240, precision: 0.05, fade: 0.3 };
   function earlyStop(readings, opts) {
     opts = opts || {};
     const minSec = opts.minSec || EARLY.minSec;
@@ -600,8 +604,18 @@
     const half = calmReadings(readings, cp).filter((p) => p[0] >= readings[0][0] + span / 2);
     const fh = half.length >= 10 ? fitLine(half) : null;
     if (fh && Math.abs(-fh.slope * 86400 - u.rate) > Math.max(2 * u.plusMinus, EARLY.precision * 2)) return Object.assign({ state: 'changing' }, base);
-    const precise = u.plusMinus <= Math.max(EARLY.precision, EARLY.precisionShare * Math.abs(u.rate));
-    if (!precise) return Object.assign({ state: 'wait', wait: 0 }, base);
+    // Still catching up (canister settling): the rate in each third keeps easing off the same way.
+    // Wind makes thirds jump around, but not in a steady fade like this.
+    const calm = calmReadings(readings, cp);
+    const third = span / 3;
+    const tr = [0, 1, 2].map((k) => {
+      const pts = calm.filter((p) => p[0] >= readings[0][0] + k * third && p[0] <= readings[0][0] + (k + 1) * third);
+      return pts.length >= 10 ? -fitLine(pts).slope * 86400 : null;
+    });
+    if (tr.every((v) => v != null)) {
+      const fading = (tr[0] > tr[1] && tr[1] > tr[2]) || (tr[0] < tr[1] && tr[1] < tr[2] && tr[0] < 0);
+      if (fading && Math.abs(tr[0] - tr[2]) > Math.max(EARLY.fade, 0.5 * Math.abs(tr[0]))) return Object.assign({ state: 'changing' }, base);
+    }
     const T = opts.threshold != null ? opts.threshold : 0.3;
     if (u.rate + u.plusMinus < 0) return Object.assign({ state: 'rising' }, base);
     if (u.rate - u.plusMinus > T) return Object.assign({ state: 'leak' }, base);

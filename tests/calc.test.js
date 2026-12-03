@@ -231,7 +231,7 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   // right on the line with noisy rocking: keep going
   const closeCall = make(900, (t) => leak(0.3)(t) + 0.0006 * Math.sin(t / 9) + rnd() * 2e-4);
   e = C.earlyStop(at(closeCall, 300), T);
-  assert.ok(['wait', 'close'].includes(e.state), 'close call keeps going: ' + JSON.stringify(e));
+  assert.ok(['wait', 'close', 'changing'].includes(e.state), 'close call keeps going: ' + JSON.stringify(e));
   // a gust in the last few seconds: wait for calm
   const late = make(300, (t) => leak(1.5)(t) + (t > 290 ? 0.003 * Math.sin(t * 1.3) : 0));
   assert.strictEqual(C.earlyStop(late, T).state, 'disturbed');
