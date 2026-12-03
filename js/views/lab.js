@@ -202,7 +202,7 @@
                 ${d.id === connectedId
                   ? html`<span class="pill status-completed">Connected</span>`
                   : html`<button type="button" class="btn btn-sm btn-primary" data-act="connect" data-id="${d.id}" ${S.conn && S.conn.busy ? 'disabled' : ''}>Connect</button>`}
-                <button type="button" class="btn btn-sm ${d.watch ? 'is-on' : ''}" data-act="watch" data-id="${d.id}" aria-pressed="${d.watch ? 'true' : 'false'}">${d.watch ? 'Watching' : 'Watch'}</button>
+                ${d.preconnected ? '' /* another app holds it, so it stops advertising: Watch would never hear anything */ : html`<button type="button" class="btn btn-sm ${d.watch ? 'is-on' : ''}" data-act="watch" data-id="${d.id}" aria-pressed="${d.watch ? 'true' : 'false'}">${d.watch ? 'Watching' : 'Watch'}</button>`}
               </div>
             </li>`)}
         </ul>
