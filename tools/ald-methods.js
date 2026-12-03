@@ -32,5 +32,12 @@ for (const w of [10, 30, 60]) {
 const h = rd.filter((p) => p[0] < span / 2), g = rd.filter((p) => p[0] >= span / 2);
 out.push(['half means', pd((mean(g) - mean(h)) / (span / 2))]);
 for (const T of [span, 824, 900]) out.push(['(last-first)/' + Math.round(T) + 's', pd((rd[rd.length - 1][1] - rd[0][1]) / T)]);
+// endpoint after dropping readings that jump more than X from the last kept one (the ALD app ignores wild readings)
+for (const X of [0.0003, 0.0005, 0.002]) {
+  let last = rd[0][1];
+  for (const p of rd) if (Math.abs(p[1] - last) <= X) last = p[1];
+  out.push(['endpoint, jumps >' + X * 1000 + ' mil dropped', pd((last - rd[0][1]) / span)]);
+}
+out.push(['calm parts (what our app shows)', pd(-C.scanRate({ readings: rd }).inPerDay / 86400)]);
 console.log('readings', rd.length, 'span', span.toFixed(1), 's; ALD', ald);
 for (const [k, v] of out) console.log(k.padEnd(30), v, (Math.abs(v - ald) < 0.02 ? '  <-- matches' : ''));
