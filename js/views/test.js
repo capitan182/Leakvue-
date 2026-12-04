@@ -183,6 +183,11 @@
           (auto-fill, hose, rain or spillover): stop it and scan again.</span>`;
       }
       const gal = r.totalGal != null ? html` <span class="muted">(about ${K.fmtGal(r.totalGal)} gallons a day)</span>` : '';
+      // Wind left the ± range on both sides of the leak line: say so instead of a green or red verdict.
+      const line = a.evap + a.margin;
+      if (r.plusMinus != null && r.inPerDay - r.plusMinus < line && r.inPerDay + r.plusMinus > line) {
+        return html`<span class="tone-warn"><strong>${S.signedIn(r.totalIn)} a day · Too close to call</strong></span>${gal}`;
+      }
       return r.isLeak
         ? html`<span class="tone-danger"><strong>${S.signedIn(r.totalIn)} a day · Leaking</strong></span>${gal}`
         : html`<span class="tone-ok"><strong>${S.signedIn(r.totalIn)} a day</strong> · Within normal evaporation range</span>${gal}`;
@@ -261,9 +266,11 @@
             : 'Too much of the scan was disturbed (' + parts + '): only ' + calmTime + ' calm. Rescan when it’s calmer.';
         }
         case 'bounce': return 'The readings bounced: wind, waves, pump vibration or a bump.';
-        case 'jump': return 'Sudden jump at ' + mmss(x.at) + (x.count > 1 ? ' (' + x.count + ' jumps)' : '') + ': the canister may have been bumped or the float caught.';
+        case 'jump': return x.level === 'poor'
+          ? 'Sudden jumps (' + x.count + ', first at ' + mmss(x.at) + '): the canister may have been bumped or the float is sticking.'
+          : 'A sudden step at ' + mmss(x.at) + ' (a gust, or the float catching). If nobody touched the canister, the result stands.';
         case 'settling': return 'The start didn’t match the rest: the canister was still catching up. Wait for the green light before pressing Test.';
-        case 'rate': return 'The rate changed during the scan (' + K.fmtIn(q.thirds[0]) + ' → ' + K.fmtIn(q.thirds[2]) + ' in/day): air in the tube or the sun warming it can do this.';
+        case 'close': return 'Too close to call: the readings wandered too much (±' + fmtPm(x.plusMinus) + '″ a day) to say for sure whether it’s leaking. Rescan, or let it run longer.';
         case 'gap': return 'No readings for ' + Math.round(x.value) + ' s at ' + mmss(x.at) + '.';
         case 'zone': return plural(x.value, 'reading') + ' out of the testing zone ' + (x.value === 1 ? 'was' : 'were') + ' left out.';
         default: return '';
@@ -271,12 +278,13 @@
     }
     function qualityTpl(s) {
       if (R.recordingScan() === s.id || !s.readings || s.readings.length < 3) return '';
-      const q = K.scanQuality(s.readings, { skipped: s.skipped, useAll: s.useAll });
+      const a = analysisFor(s);
+      const q = K.scanQuality(s.readings, { skipped: s.skipped, useAll: s.useAll, threshold: a.evap + a.margin });
       if (q) q.t0 = s.readings[0][0];
       if (!q) return '';
       return html`
         <div class="quality q-${q.grade}">
-          <p><span class="q-dot"></span><strong>Steadiness: ${GRADE[q.grade]}</strong>${q.plusMinus != null ? html` <span class="muted">· rate ±${fmtPm(q.plusMinus)} in/day</span>` : ''}</p>
+          <p><span class="q-dot"></span><strong>Steadiness: ${GRADE[q.grade]}</strong></p>
           ${q.issues.length ? html`<ul>${q.issues.map((x) => html`<li>${issueText(x, q)}</li>`)}</ul>` : ''}
         </div>`;
     }

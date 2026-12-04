@@ -312,10 +312,11 @@
     bounceFair: 0.0004,   // typical scatter (in) around the trend line
     bouncePoor: 0.0012,
     gapSec: 5,            // no readings for longer than this = a gap
-    rateFair: 0.1,        // in/day difference between the first and last third of the scan…
-    ratePoor: 0.3,        // …or this share of the scan's own rate, whichever is bigger
-    rateFairShare: 0.2,
-    ratePoorShare: 0.5,
+    // The rate in each third of a scan is only used to spot a canister still catching up. On the windy
+    // 3 Dec 2026 scans the thirds differed by up to 1.7 in/day on scans whose answers were all right,
+    // so "the rate changed" is no longer reported (the ± on the rate covers wind). The start differed
+    // from the rest by at most 0.85 in/day on real scans and by 4 in/day on the unsettled canister.
+    settlingStart: 1.5,   // in/day between the first third and the rest = still catching up
     minSpanForRate: 180,  // seconds; shorter scans are too short to split in thirds
     // Settled light, tuned on the 3 Dec 2026 field logs (windy day). A 30-s window swung ±4 in/day on
     // settled pools (wind), so it could neither pass them nor catch the staged unsettled canister
@@ -353,8 +354,11 @@
    * Steadiness of a recorded scan.
    * Returns null when there are too few readings, else
    * { grade: 'good'|'fair'|'poor', issues: [{ code, level: 'info'|'fair'|'poor', at?, value? }],
-   *   bounceIn, thirds: [in/day…] | null, plusMinus (in/day) | null }
-   * extra.skipped = out-of-zone readings left out while recording.
+   *   bounceIn, thirds: [in/day…] | null }
+   * extra.skipped = out-of-zone readings left out while recording; extra.threshold = the leak line
+   * (evaporation + margin): a ± range that straddles it is too close to call.
+   * Tuned on the 3 Dec 2026 field scans (owner: "more accurate and efficient, not confusing"): the grade
+   * only drops for things that can change the answer, so a tech isn't sent to rescan a good result.
    */
   function scanQuality(all, extra) {
     if (!Array.isArray(all) || all.length < 10) return null;
@@ -400,8 +404,10 @@
       const step = bins[i][1] - bins[i - 1][1] - fit.slope * (bins[i][0] - bins[i - 1][0]);
       if (Math.abs(step) > Q.jumpIn) jumps.push({ at: bins[i][0] - t0, value: step });
     }
-    // A bump is one or two jumps; dozens on a bouncy scan are just the bounce.
-    if (jumps.length && !(bouncy && jumps.length > 3)) add('jump', 'poor', Object.assign({ count: jumps.length }, jumps[0]));
+    // A bump is one or two jumps; dozens on a bouncy scan are just the bounce. Real scans with nobody
+    // near the canister had single 2-mil steps (wind or the float sticking) and still gave the right
+    // answer, so one step is 'fair'; several are 'poor'.
+    if (jumps.length && !(bouncy && jumps.length > 3)) add('jump', jumps.length > 2 ? 'poor' : 'fair', Object.assign({ count: jumps.length }, jumps[0]));
 
     // Gaps: stretches with no readings.
     for (let i = 1; i < all.length; i++) {
@@ -416,9 +422,8 @@
       add('zone', share > 0.05 ? 'poor' : share > 0.01 ? 'fair' : 'info', { value: skipped });
     }
 
-    // Did the rate change? Compare thirds of the scan.
+    // Still catching up? Compare the first third of the scan with the rest.
     let thirds = null;
-    let plusMinus = null;
     if (span >= Q.minSpanForRate) {
       thirds = [0, 1, 2].map((k) => {
         const part = readings.filter((p) => p[0] >= t0 + (k * span) / 3 && p[0] <= t0 + ((k + 1) * span) / 3);
@@ -426,26 +431,24 @@
         return f ? lossPerDay(f) : null;
       });
       if (thirds.every((r) => r != null)) {
-        const overall = Math.abs(lossPerDay(fit));
-        const fairLim = Math.max(Q.rateFair, Q.rateFairShare * overall);
-        const poorLim = Math.max(Q.ratePoor, Q.ratePoorShare * overall);
-        const [r1, r2, r3] = thirds;
-        plusMinus = (Math.max(r1, r2, r3) - Math.min(r1, r2, r3)) / 2;
-        const lateAgree = Math.abs(r2 - r3) <= fairLim;
-        const startOff = Math.abs(r1 - (r2 + r3) / 2);
-        if (lateAgree && startOff > fairLim) add('settling', startOff > poorLim ? 'poor' : 'fair', { value: r1 - (r2 + r3) / 2 });
-        else {
-          const change = Math.max(r1, r2, r3) - Math.min(r1, r2, r3);
-          if (change > poorLim) add('rate', 'poor', { value: r3 - r1 });
-          else if (change > fairLim) add('rate', 'fair', { value: r3 - r1 });
-        }
+        const startOff = thirds[0] - (thirds[1] + thirds[2]) / 2;
+        if (Math.abs(startOff) > Q.settlingStart) add('settling', 'poor', { value: startOff });
       } else thirds = null;
+    }
+
+    // Too close to call: the rate's ± range has the leak line inside it (wind on a short scan).
+    // Uses the same rate and ± the scan shows (scanRate), so the note and the number agree.
+    if (extra && extra.threshold != null) {
+      const u = scanRate({ readings: all, useAll: extra.useAll });
+      if (u && u.plusMinus != null && u.inPerDay - u.plusMinus < extra.threshold && u.inPerDay + u.plusMinus > extra.threshold) {
+        add('close', 'poor', { rate: u.inPerDay, plusMinus: u.plusMinus, threshold: extra.threshold });
+      }
     }
 
     const grade = issues.some((x) => x.level === 'poor') ? 'poor' : issues.some((x) => x.level === 'fair') ? 'fair' : 'good';
     // When too much was disturbed, that line already covers the jumps (the bounce line still says how much).
     const tooDisturbed = issues.some((x) => x.code === 'calm' && x.level === 'poor');
-    return { grade, issues: tooDisturbed ? issues.filter((x) => x.code !== 'jump') : issues, bounceIn, thirds, plusMinus };
+    return { grade, issues: tooDisturbed ? issues.filter((x) => x.code !== 'jump') : issues, bounceIn, thirds };
   }
 
   /**

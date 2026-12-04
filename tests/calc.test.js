@@ -138,7 +138,6 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   let q = C.scanQuality(make(900, (t) => leak(1)(t) + rnd() * 4e-6));
   assert.strictEqual(q.grade, 'good', 'clean scan ' + codes(q));
   assert.ok(q.thirds.every((r) => Math.abs(r - 1) < 0.02), 'thirds agree: ' + q.thirds);
-  assert.ok(q.plusMinus < 0.02);
 
   q = C.scanQuality(make(900, (t) => leak(1)(t) + rnd() * 0.006));
   assert.ok(q.issues.some((x) => x.code === 'bounce' && x.level === 'poor'), 'bouncy: ' + codes(q));
@@ -148,7 +147,10 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   q = C.scanQuality(make(900, (t) => leak(1)(t) + (t > 300 ? -0.003 : 0)));
   const j = q.issues.find((x) => x.code === 'jump');
   assert.ok(j && j.at >= 295 && j.at <= 340 && j.count === 1, 'bump at 5:00: ' + JSON.stringify(j));
-  assert.strictEqual(q.grade, 'poor');
+  assert.strictEqual(q.grade, 'fair', 'one step: a note, not "rescan"');
+  // several steps (a sticking float, or bumps) do say rescan
+  q = C.scanQuality(make(900, (t) => leak(1)(t) - 0.003 * Math.floor(t / 200)));
+  assert.strictEqual(q.grade, 'poor', 'several jumps: ' + codes(q));
   assert.ok(!q.issues.some((x) => x.code === 'bounce'), 'a bump is not bounce');
 
   // one glitch reading (seen on the LeakVue 2) is not a jump
@@ -157,12 +159,19 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   assert.strictEqual(q.grade, 'good', 'single glitch ignored: ' + codes(q));
 
   // canister still catching up for the first couple of minutes
-  q = C.scanQuality(make(900, (t) => leak(1)(t) + 0.004 * Math.exp(-t / 60)));
-  assert.ok(q.issues.some((x) => x.code === 'settling'), 'settling: ' + codes(q));
+  q = C.scanQuality(make(900, (t) => leak(1)(t) + 0.008 * Math.exp(-t / 60)));
+  assert.ok(q.issues.some((x) => x.code === 'settling' && x.level === 'poor'), 'settling: ' + codes(q));
 
-  // rate drifts from 0.5 to 1.5 in/day (air bubble warming, say)
-  q = C.scanQuality(make(900, (t) => -(0.5 * t + (1 / 900) * t * t / 2) / 86400));
-  assert.ok(q.issues.some((x) => x.code === 'rate'), 'drift: ' + codes(q));
+  // wind swings the rate between thirds (0.3 / 1.6 / 0.3 in/day, like the 3 Dec windy scan): no warning
+  const swing = (t) => -(t < 300 ? 0.3 * t : t < 600 ? 90 + 1.6 * (t - 300) : 570 + 0.3 * (t - 600)) / 86400;
+  q = C.scanQuality(make(900, swing));
+  assert.strictEqual(q.grade, 'good', 'wind swings: ' + codes(q));
+
+  // too close to call: the ± range straddles the leak line (0.35 in/day)
+  const wobbly = make(600, (t) => leak(0.35)(t) + 0.0015 * Math.sin(t / 50) + rnd() * 2e-4);
+  q = C.scanQuality(wobbly, { threshold: 0.35 });
+  assert.ok(q.issues.some((x) => x.code === 'close' && x.level === 'poor'), 'close call: ' + codes(q));
+  assert.ok(!C.scanQuality(make(600, (t) => leak(1)(t) + rnd() * 2e-4), { threshold: 0.35 }).issues.some((x) => x.code === 'close'), 'a clear leak is not close');
 
   // 20 s with no readings
   q = C.scanQuality(make(900, leak(1)).filter((p) => p[0] < 400 || p[0] > 420));
