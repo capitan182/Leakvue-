@@ -48,7 +48,7 @@
     outOfZone: false, // latest frame said the float is out of the testing zone
     slow: false,      // latest frame had no packet number (ALD Sensor Details / old app's Delta screen)
     active: null,     // { testId, scanId, start, durationSec, readings, skipped, base, sink }
-    recent: [],       // last ~45 s of [seconds, inches] for the "settled" light
+    recent: [],       // last ~75 s of [seconds, inches] for the "settled" light
     errTimes: [],     // Date.now() of out-of-zone frames in the last 10 s
   };
   const listeners = new Set();
@@ -243,7 +243,7 @@
     else {
       st.level = r.inches;
       st.recent.push([now / 1000, r.inches]);
-      while (st.recent.length && st.recent[0][0] < now / 1000 - 45) st.recent.shift();
+      while (st.recent.length && st.recent[0][0] < now / 1000 - 75) st.recent.shift();
     }
     const a = st.active;
     if (a) {

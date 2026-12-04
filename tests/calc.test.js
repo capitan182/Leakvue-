@@ -27,8 +27,11 @@ close(r.totalIn, 1.1, 0.06, 'fitted rate from noisy readings');
 assert.strictEqual(r.source, 'readings');
 
 // Rising water (auto-fill left on) counts as no loss
-r = C.scanResult({ dropIn: '-0.002', durationMin: 15 }, ctx);
+r = C.scanResult({ dropIn: '-0.005', durationMin: 15 }, ctx);
 assert.ok(r.rising && r.totalIn === 0 && r.leakIn === 0);
+// …but only a rise bigger than the leak line (evaporation + margin): +0.19 in/day reads as 0.00, not "retest"
+r = C.scanResult({ dropIn: '-0.002', durationMin: 15 }, ctx);
+assert.ok(!r.rising && r.totalIn === 0 && !r.isLeak);
 
 // Pump patterns
 const mk = (pump, inPerDay, extra) => Object.assign({ id: pump + inPerDay, pump, purpose: 'baseline', dropIn: String(inPerDay * 15 / 1440), durationMin: 15 }, extra);
@@ -64,7 +67,7 @@ close(a.worst.result.leakIn, 0.85, 1e-9, 'leak in/day without size');
 
 // Water added during a scan (level rose): left out of every conclusion, never read as "not leaking"
 const up = (pump, inPerDay, extra) => mk(pump, -inPerDay, Object.assign({ id: 'up-' + pump + inPerDay }, extra));
-a = C.analyze({ pool, scans: [up('on', 0.5), up('off', 0.3)] }, S);
+a = C.analyze({ pool, scans: [up('on', 0.5), up('off', 0.6)] }, S);
 assert.strictEqual(a.status, 'rising', 'every scan rose: test again, not "normal"');
 assert.strictEqual(a.risen.length, 2);
 assert.strictEqual(a.worst, null);
@@ -78,13 +81,16 @@ const upOn = up('on', 0.5);
 a = C.analyze({ pool, scans: [on, upOn, mk('on', 0.28, { id: 'r5', purpose: 'isolation', compareTo: upOn.id })] }, S);
 assert.strictEqual(a.steps[0].base.scan.id, on.id);
 // a rising rescan is ignored, so the test is still "leak", not "resolved"
-a = C.analyze({ pool, scans: [on, up('on', 0.2, { purpose: 'isolation', compareTo: on.id })] }, S);
+a = C.analyze({ pool, scans: [on, up('on', 0.6, { purpose: 'isolation', compareTo: on.id })] }, S);
 assert.strictEqual(a.steps.length, 0);
 assert.strictEqual(a.status, 'leak');
+// a rescan that rose a little (wind) held water: it counts as the fix working (scan 10, 3 Dec 2026)
+a = C.analyze({ pool, scans: [on, up('on', 0.2, { purpose: 'isolation', compareTo: on.id })] }, S);
+assert.strictEqual(a.steps.length, 1);
 // manual entry: the iPhone pad has no minus key, so "Up" flips the sign
-r = C.scanResult({ dropIn: '0.002', durationMin: 15, direction: 'up' }, ctx);
+r = C.scanResult({ dropIn: '0.005', durationMin: 15, direction: 'up' }, ctx);
 assert.ok(r.rising);
-r = C.scanResult({ dropIn: '-0.002', durationMin: 15, direction: 'up' }, ctx);
+r = C.scanResult({ dropIn: '-0.005', durationMin: 15, direction: 'up' }, ctx);
 assert.ok(r.rising, 'a typed minus with Up is still a rise');
 r = C.scanResult({ dropIn: '0.002', durationMin: 15, direction: 'down' }, ctx);
 assert.ok(!r.rising);
@@ -110,7 +116,7 @@ assert.ok(!r.rising);
   // no extra bodies: exactly as before
   assert.strictEqual(C.analyzeAll({ pool, scans: [mk('on', 1.1)] }, S).length, 1);
   // a retest on one body beats "not leaking" on another for the headline
-  const t2 = { pool, otherBodies: [spa], scans: [mk('on', 0.27), up('on', 0.3, { bodyId: 'spa1' })] };
+  const t2 = { pool, otherBodies: [spa], scans: [mk('on', 0.27), up('on', 0.6, { bodyId: 'spa1' })] };
   assert.strictEqual(C.headlineBody(C.analyzeAll(t2, S)).a.status, 'rising');
 }
 
@@ -172,14 +178,20 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   assert.strictEqual(C.scanQuality(make(120, leak(1))).thirds, null);
 
   // settled light
-  assert.strictEqual(C.settleCheck(make(10, leak(1))).state, 'checking');
-  assert.strictEqual(C.settleCheck(make(40, leak(1))).state, 'settled');
-  assert.strictEqual(C.settleCheck(make(40, (t) => 0.01 * Math.exp(-t / 60))).state, 'moving', 'catching up');
-  assert.strictEqual(C.settleCheck(make(40, (t) => leak(1)(t) + rnd() * 0.004)).state, 'bouncing');
+  assert.strictEqual(C.settleCheck(make(30, leak(1))).state, 'checking');
+  assert.strictEqual(C.settleCheck(make(70, leak(1))).state, 'settled');
+  assert.strictEqual(C.settleCheck(make(70, (t) => 0.01 * Math.exp(-t / 60))).state, 'moving', 'catching up');
+  // the staged unsettled canister (3 Dec 2026): rising about 3.5 in/day for its first two minutes
+  assert.strictEqual(C.settleCheck(make(70, (t) => 3.5 * t / 86400 + rnd() * 2e-4, 1.23)).state, 'moving', 'slow catch-up');
+  // a big real leak (2 in/day) still counts as settled
+  assert.strictEqual(C.settleCheck(make(70, leak(2), 1.23)).state, 'settled');
+  // wind slop that calm parts handles (±0.0005″) doesn't hold the light; real rocking does
+  assert.strictEqual(C.settleCheck(make(70, (t) => leak(1)(t) + rnd() * 0.001)).state, 'settled');
+  assert.strictEqual(C.settleCheck(make(70, (t) => leak(1)(t) + rnd() * 0.008)).state, 'bouncing');
   // slow mode (a reading every 1.2 s) still settles
-  assert.strictEqual(C.settleCheck(make(40, leak(0.5), 1.23)).state, 'settled');
+  assert.strictEqual(C.settleCheck(make(70, leak(0.5), 1.23)).state, 'settled');
   // clock-time seconds (as the live light gets them) give the same answer
-  const clock = make(40, leak(1)).map((p) => [p[0] + 1795000000, p[1] + 14.9]);
+  const clock = make(70, leak(1)).map((p) => [p[0] + 1795000000, p[1] + 14.9]);
   const sc = C.settleCheck(clock);
   assert.strictEqual(sc.state, 'settled');
   assert.ok(Math.abs(sc.rate - 1) < 1e-3, 'rate with clock times ' + sc.rate);

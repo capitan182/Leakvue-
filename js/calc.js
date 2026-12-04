@@ -116,6 +116,11 @@
     return { inPerDay: (drop / dur) * 1440, dropIn: drop, durationMin: dur, source: 'manual', fit: null };
   }
 
+  /** A clear rise: the whole ± range above the start and more than `line` in/day (the leak line). */
+  function isRising(rate, plusMinus, line) {
+    return rate < 0 && (plusMinus == null || rate + plusMinus < 0) && -rate > (line || 0);
+  }
+
   /** Split a scan's loss into normal evaporation and leak, in inches/day and gallons/day. */
   function scanResult(scan, ctx) {
     const rate = scanRate(scan);
@@ -125,9 +130,11 @@
     const leakIn = Math.max(0, total - ctx.evap);
     const g = (inch) => (ctx.gpi == null ? null : inch * ctx.gpi);
     return Object.assign({}, rate, {
-      // Rising only when clearly so: the whole ± range above the start. A small rise inside the ± (wind
-      // piling water up on a short scan) reads as 0.00, within normal evaporation.
-      rising: rate.inPerDay < 0 && (rate.plusMinus == null || rate.inPerDay + rate.plusMinus < 0),
+      // Rising only when clearly so: the whole ± range above the start AND a rise bigger than the leak
+      // line (evaporation + margin), so a leak and a rise need the same size to count. A small rise
+      // (wind piling water up; scan 10 of 3 Dec 2026 read +0.23 ±0.21 where ALD said +0.08 and the pool
+      // held) reads as 0.00, within normal evaporation.
+      rising: isRising(rate.inPerDay, rate.plusMinus, ctx.evap + ctx.margin),
       totalIn: total,
       evapIn,
       leakIn,
@@ -310,10 +317,16 @@
     rateFairShare: 0.2,
     ratePoorShare: 0.5,
     minSpanForRate: 180,  // seconds; shorter scans are too short to split in thirds
-    settleWindow: 30,     // seconds of readings the "settled" light looks at
-    settleMinSpan: 25,
-    settleMaxRate: 4,     // in/day; faster than any real leak = the canister is still catching up
-    settleSpread: 0.0006, // in; scatter of the 2-second medians around the trend
+    // Settled light, tuned on the 3 Dec 2026 field logs (windy day). A 30-s window swung ±4 in/day on
+    // settled pools (wind), so it could neither pass them nor catch the staged unsettled canister
+    // (scan 9: rising ~3.5 in/day for its first 2 minutes). Over 60 s settled pools stay under
+    // 2.5 in/day almost all the time, and the unsettled canister read "moving" from 55 to 115 s.
+    // The old 0.0006″ bounce limit kept windy pools amber for minutes although calm parts measured
+    // them fine; 0.0015″ only flags real rocking.
+    settleWindow: 60,     // seconds of readings the "settled" light looks at
+    settleMinSpan: 50,
+    settleMaxRate: 2.5,   // in/day; faster than this over a minute = the canister is still catching up
+    settleSpread: 0.0015, // in; scatter of the 2-second medians around the trend
   };
 
   function median(xs) {
@@ -617,7 +630,7 @@
       if (fading && Math.abs(tr[0] - tr[2]) > Math.max(EARLY.fade, 0.5 * Math.abs(tr[0]))) return Object.assign({ state: 'changing' }, base);
     }
     const T = opts.threshold != null ? opts.threshold : 0.3;
-    if (u.rate + u.plusMinus < 0) return Object.assign({ state: 'rising' }, base);
+    if (isRising(u.rate, u.plusMinus, T)) return Object.assign({ state: 'rising' }, base);
     if (u.rate - u.plusMinus > T) return Object.assign({ state: 'leak' }, base);
     if (u.rate + u.plusMinus < T) return Object.assign({ state: 'normal' }, base);
     return Object.assign({ state: 'close' }, base);
