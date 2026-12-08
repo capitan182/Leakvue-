@@ -602,8 +602,15 @@
    * Tuned on the 3 Dec 2026 windy field scans: with 60-s blocks and ±3 SE every call was right and the
    * ALD number was inside the ±, called at 3–8 min instead of 10–15. Earlier (10-s blocks, 2 SE) one
    * of them would have been called "normal" at 3:00 on a 0.79 in/day leak.
-   * { state: 'wait'|'disturbed'|'changing'|'close'|'leak'|'normal'|'rising', rate, plusMinus, wait } */
-  const EARLY = { minSec: 240, precision: 0.05, fade: 0.3 };
+   * { state: 'wait'|'disturbed'|'changing'|'close'|'leakRough'|'leak'|'normal'|'rising', rate, plusMinus, wait }
+   * leakRough = surely leaking, but the ± is still too wide to report the number. */
+  // leakPm / leakShare (8 Dec 2026): a leak is only called once its ± is within max(0.2 in/day, 30% of
+  // the rate). The first scan of 8 Dec was called "leak" at 4:10 showing -1.17 ±0.54; it ran on to
+  // -0.42 (ALD -0.43): level drops came in steps a few minutes apart, so 4 minutes over-read it 3×.
+  // The number of a leak goes in the report, so it has to be right; a "not leaking" call needs no
+  // number and stays fast. Replayed on the 10 real scans: that scan now runs its full time (near the
+  // line), two leaks are called a minute or two later (8:10 → 9:10, 5:50 → 8:10), the rest unchanged.
+  const EARLY = { minSec: 240, precision: 0.05, fade: 0.3, leakPm: 0.2, leakShare: 0.3 };
   function earlyStop(readings, opts) {
     opts = opts || {};
     const minSec = opts.minSec || EARLY.minSec;
@@ -634,7 +641,11 @@
     }
     const T = opts.threshold != null ? opts.threshold : 0.3;
     if (isRising(u.rate, u.plusMinus, T)) return Object.assign({ state: 'rising' }, base);
-    if (u.rate - u.plusMinus > T) return Object.assign({ state: 'leak' }, base);
+    if (u.rate - u.plusMinus > T) {
+      // Leaking for sure; call it once the number is good enough for the report.
+      const pinned = u.plusMinus <= Math.max(EARLY.leakPm, EARLY.leakShare * Math.abs(u.rate));
+      return Object.assign({ state: pinned ? 'leak' : 'leakRough' }, base);
+    }
     if (u.rate + u.plusMinus < T) return Object.assign({ state: 'normal' }, base);
     return Object.assign({ state: 'close' }, base);
   }

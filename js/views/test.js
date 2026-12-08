@@ -324,6 +324,7 @@
         case 'rising': return html`<span class="verdict verdict-warn"><strong>The water is going up</strong> (${amount}). If the canister just went in, the float is still coming up: wait for the green Settled light and rescan. Otherwise something is adding water: find it, then rescan.</span>`;
         case 'disturbed': return html`<span class="verdict verdict-wait">Wind or a bump: waiting for calm readings.</span>`;
         case 'changing': return html`<span class="verdict verdict-wait">The rate is still changing: keep going.${amount ? ' So far ' + amount + '.' : ''}</span>`;
+        case 'leakRough': return html`<span class="verdict verdict-wait"><strong>Leaking.</strong> Pinning down how much (so far ${amount}): keep going.</span>`;
         case 'close': return html`<span class="verdict verdict-wait">Close to the evaporation line (${amount}): let it run the full time.</span>`;
         default: return amount ? html`<span class="verdict verdict-wait">So far ${amount}. ${v.wait ? 'At least ' + mmss(v.wait) + ' more before it can be sure.' : 'Not sure yet.'}</span>` : '';
       }

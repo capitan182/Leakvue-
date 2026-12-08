@@ -245,6 +245,9 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   assert.strictEqual(e.state, 'leak', 'a clear leak is certain at 4:20: ' + JSON.stringify(e));
   close(e.rate, 1.5, 0.05, 'early rate');
   assert.ok(e.plusMinus < 0.05);
+  // surely leaking but the number still rough (level swinging over minutes): keep going (8 Dec 2026)
+  e = C.earlyStop(at(make(900, (t) => leak(1.2)(t) + 0.0008 * Math.sin(2 * Math.PI * t / 150) + rnd() * 2e-4), 260), T);
+  assert.strictEqual(e.state, 'leakRough', 'leaking, number not pinned yet: ' + JSON.stringify(e));
   e = C.earlyStop(at(make(900, (t) => leak(0.05)(t) + rnd() * 4e-5), 260), T);
   assert.strictEqual(e.state, 'normal', 'clearly within evaporation: ' + JSON.stringify(e));
   e = C.earlyStop(at(make(900, (t) => -leak(0.5)(t) + rnd() * 4e-5), 260), T);
