@@ -431,8 +431,12 @@
         return f ? lossPerDay(f) : null;
       });
       if (thirds.every((r) => r != null)) {
-        const startOff = thirds[0] - (thirds[1] + thirds[2]) / 2;
-        if (Math.abs(startOff) > Q.settlingStart) add('settling', 'poor', { value: startOff });
+        // A canister catching up adds movement at the start, so the first third moves MORE than the
+        // rest. A start that moved less (8 Dec 2026: floor system just switched on, 1.6 then 3.6 in/day)
+        // is the leak getting going, not the canister.
+        const rest = (thirds[1] + thirds[2]) / 2;
+        const startOff = thirds[0] - rest;
+        if (Math.abs(startOff) > Q.settlingStart && Math.abs(thirds[0]) > Math.abs(rest)) add('settling', 'poor', { value: startOff });
       } else thirds = null;
     }
 

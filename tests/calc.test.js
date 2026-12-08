@@ -162,6 +162,10 @@ assert.strictEqual(C.fmtGal(8173), '8,170');
   q = C.scanQuality(make(900, (t) => leak(1)(t) + 0.008 * Math.exp(-t / 60)));
   assert.ok(q.issues.some((x) => x.code === 'settling' && x.level === 'poor'), 'settling: ' + codes(q));
 
+  // a leak that gets going after a slow first minute (a system just switched on) is not "settling"
+  q = C.scanQuality(make(900, (t) => -(t < 300 ? 1.5 * t : 450 + 3.5 * (t - 300)) / 86400));
+  assert.ok(!q.issues.some((x) => x.code === 'settling'), 'slow start is not settling: ' + codes(q));
+
   // wind swings the rate between thirds (0.3 / 1.6 / 0.3 in/day, like the 3 Dec windy scan): no warning
   const swing = (t) => -(t < 300 ? 0.3 * t : t < 600 ? 90 + 1.6 * (t - 300) : 570 + 0.3 * (t - 600)) / 86400;
   q = C.scanQuality(make(900, swing));
